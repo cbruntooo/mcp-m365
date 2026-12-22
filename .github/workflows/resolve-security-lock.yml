@@ -53,4 +53,18 @@ jobs:
       - name: Audit resolved dependencies
         run: |
           uv export --quiet --locked --all-groups --no-emit-project --format requirements-txt --output-file /tmp/mcp-security-requirements.txt
-          uv run --locked --no-sync pip-audit --require-hashes --disable-pip --progress-spinner off -r /tmp/mcp-security-requirements.txt
+          python - <<'PY'
+          import pathlib, subprocess, sys
+          target = pathlib.Path("/tmp/mcp-security-audit.json")
+          result = subprocess.run([
+              "uv", "run", "--locked", "--no-sync", "pip-audit",
+              "--require-hashes", "--disable-pip", "--progress-spinner", "off",
+              "--format", "json", "--output", str(target),
+              "-r", "/tmp/mcp-security-requirements.txt",
+          ], check=False)
+          if target.exists():
+              print("BEGIN_MCP_AUDIT_JSON")
+              print(target.read_text())
+              print("END_MCP_AUDIT_JSON")
+          sys.exit(result.returncode)
+          PY
