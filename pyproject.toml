@@ -9,7 +9,7 @@ description = "An authenticated MCP service for policy-controlled shared-mailbox
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "mcp==1.29.0",
+    "mcp==1.30.0",
     "PyJWT[crypto]==2.15.1",
     "httpx==0.28.1",
     "msal==1.40.0",

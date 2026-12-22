@@ -52,5 +52,5 @@ jobs:
         run: uv run --locked --no-sync python -m unittest discover -s tests -v
       - name: Audit resolved dependencies
         run: |
-          uv export --locked --all-groups --no-emit-project --format requirements-txt --output-file /tmp/mcp-security-requirements.txt
+          uv export --quiet --locked --all-groups --no-emit-project --format requirements-txt --output-file /tmp/mcp-security-requirements.txt
           uv run --locked --no-sync pip-audit --require-hashes --disable-pip --progress-spinner off -r /tmp/mcp-security-requirements.txt
