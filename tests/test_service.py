@@ -254,10 +254,18 @@ class ConfigurationTests(unittest.TestCase):
             Settings.from_env({"MAILBOX_MCP_MODE": "exchange"})
 
     def test_live_writes_default_to_disabled(self):
-        settings = Settings.from_env({"MAILBOX_MCP_MODE": "exchange",
-            "MAILBOX_MCP_ALLOWED_MAILBOXES": "finance@example.com",
-            "MAILBOX_MCP_ALLOWED_USER_DOMAINS": "example.com"})
-        self.assertFalse(settings.enable_writes)
+        import json
+        from test_live_authorisation import policy_data, TENANT
+        with tempfile.TemporaryDirectory() as directory:
+            policy_path = Path(directory) / "policy.json"
+            policy_path.write_text(json.dumps(policy_data()))
+            policy_path.chmod(0o600)
+            settings = Settings.from_env({"MAILBOX_MCP_MODE": "exchange",
+                "MAILBOX_MCP_ALLOWED_MAILBOXES": "finance@example.com",
+                "MAILBOX_MCP_ALLOWED_USER_DOMAINS": "example.com",
+                "MAILBOX_MCP_AUTH_TENANT_ID": TENANT,
+                "MAILBOX_MCP_POLICY_FILE": str(policy_path)})
+            self.assertFalse(settings.enable_writes)
 
     def test_invalid_mode_and_wildcard_scope_are_rejected(self):
         for env in [{"MAILBOX_MCP_MODE": "prod"}, {"MAILBOX_MCP_ALLOWED_MAILBOXES": "*@example.com"},

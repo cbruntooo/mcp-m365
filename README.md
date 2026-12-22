@@ -1,173 +1,144 @@
 # MCP M365
 
-[![Tests](https://github.com/cbruntooo/mcp-m365/actions/workflows/tests.yml/badge.svg)](https://github.com/cbruntooo/mcp-m365/actions/workflows/tests.yml)
+[![Tests and security](https://github.com/cbruntooo/mcp-m365/actions/workflows/tests.yml/badge.svg)](https://github.com/cbruntooo/mcp-m365/actions/workflows/tests.yml)
 
-A small MCP server for Microsoft 365 administration. Its first module checks and grants **direct Full Access and Send As permissions** on shared mailboxes.
+A Microsoft 365 administration MCP. Its first module checks and grants **direct Full Access and Send As permissions** on shared mailboxes.
 
-Ask an MCP client such as OpenCode:
+**Connect your MCP client once, then ask it to make an allowed change.** The live service authenticates your Microsoft identity, checks an administrator-managed policy, prepares an exact plan and applies it. With `approval_mode: "policy"`, permitted requests are automatically authorised. There is no separate terminal approval step for those requests.
 
-> Check whether jane@example.com has Full Access and Send As on finance@example.com. Prepare a plan for anything missing, with the reason “approved Finance access request”.
+> Give jane@example.com Full Access to finance@example.com for ticket IT-1234. Apply the change if our policy allows it, then check the result.
 
-The server checks the current permissions, stores a specific change plan, and applies that plan after you approve it in your terminal. A built-in demo lets you try the complete workflow without a Microsoft 365 tenant.
+The client can call the planning and application tools in that conversation. Its own tool-confirmation settings still apply. The service rejects any mailbox, delegate, permission or operator outside its configured policy.
 
-## Try the demo
+Version 0.2 adds authenticated remote access and service isolation. Synthetic workflows are tested; **real tenant authentication, Exchange RBAC and a live grant still require deployment validation**. See [Validation](docs/TEST_REPORT.md) and [Security remediation](docs/SECURITY_REMEDIATION.md).
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git, then clone the project. It requires Python 3.11 or newer.
+## Choose how to try it
+
+| Use | Connection | Credentials |
+| --- | --- | --- |
+| Try the fictional demo | Local stdio | None; Microsoft is never contacted. |
+| Administer your tenant | HTTPS Streamable HTTP | Sign in to the registered MCP API through your client. Exchange credentials stay on the service host. |
+
+The reference backend runs on Linux under a dedicated account. Private-file checks require POSIX ownership and permissions; native Windows service/demo operation is not currently supported. A remote MCP client can run on a different supported operating system.
+
+## Run the demo
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git. Python 3.11 or newer is required; CI uses Python 3.12.
 
 ```sh
 git clone https://github.com/cbruntooo/mcp-m365.git
 cd mcp-m365
-uv sync
-uv run shared-mailbox-mcp demo
+uv sync --locked --all-groups
+uv run --locked --no-sync shared-mailbox-mcp demo
 ```
 
-The repository is named `mcp-m365`; the first module's Python package and command remain `shared-mailbox-mcp`.
+The walkthrough uses temporary fictional data, simulates local review, verifies a grant and discards its state. It ignores live Exchange configuration.
 
-The demonstration uses fictional mailboxes and users. It shows the initial permissions, a proposed change, simulated approval and the resulting permissions. It explicitly ignores live Exchange configuration and discards its temporary state afterwards.
+For a local MCP conversation, use [OpenCode V2](examples/opencode.v2.json) or [OpenCode V1](examples/opencode.v1.json), replacing the absolute checkout path. These examples explicitly select demo mode. Local `serve`, `inspect`, `plan`, `approve`, `apply` and `audit` commands are for the demo. **Live mode refuses local stdio and local CLI changes.**
 
-To try the individual operations in the default, persistent demo environment:
+## Connect once for live administration
+
+First deploy the service using [Connect to Exchange Online](docs/CONNECT_EXCHANGE.md) and [Hosting](docs/HOSTING.md). The guides cover an Entra API registration, a public client registration, separate Exchange application credentials, a private policy and a TLS proxy.
+
+For OpenCode V2, merge [opencode.remote.v2.json](examples/opencode.remote.v2.json) into your configuration. Set these non-secret values in the environment that starts OpenCode:
+
+| Variable | Meaning |
+| --- | --- |
+| `M365_MCP_URL` | Your deployed URL, for example `https://mcp.example.com/mcp`. |
+| `M365_MCP_CLIENT_ID` | The pre-registered public desktop client's application ID. |
+| `M365_MCP_API_ID` | The MCP API application's ID, also configured as the service audience. |
+
+The example requests `api://<API_ID>/Mailbox.Access offline_access` and uses `http://localhost:19876/callback`. Register that same redirect under **Mobile and desktop applications**. No client secret belongs in this public client configuration.
 
 ```sh
-uv run shared-mailbox-mcp status
-uv run shared-mailbox-mcp inspect finance@example.com jane@example.com
-uv run shared-mailbox-mcp plan finance@example.com jane@example.com --permissions FullAccess SendAs --reason "Demo request"
+opencode mcp auth m365
 ```
 
-The normal demo server keeps its state separately, by default under `~/.shared-mailbox-mcp/demo`. The isolated walkthrough does not alter that state.
+Complete Microsoft sign-in and consent. OpenCode stores connection credentials outside project configuration and refreshes tokens, as described in its [OAuth documentation](https://opencode.ai/docs/mcp-servers/#oauth). Session expiry, revocation, Conditional Access or an account change can require another sign-in. Do not paste tokens into chat, source files or a repository.
 
-To run the tests:
+After connecting:
 
-```sh
-uv run python -m unittest discover -s tests -v
-```
+> Use the M365 tools to check the server status. Give jane@example.com Full Access to finance@example.com for IT-1234 if policy allows it, apply the plan and report the verified result.
 
-The live Exchange adapter is included, but it has **not been exercised against a real Exchange tenant**. Follow [Connect to Exchange Online](docs/CONNECT_EXCHANGE.md) when you are ready to configure it.
+The sequence is inspect → plan → apply → verify. Planning does not change Exchange. For a policy-authorised plan, the assistant can immediately call `apply_change_plan`; there is no human review endpoint to visit.
 
-For an online deployment, see [Hosting](docs/HOSTING.md). GitHub Pages can serve the project website; a hosted MCP endpoint needs a backend that can run the Python and PowerShell components.
+The client holds an access token for this MCP API. The service validates the expected tenant, issuer, audience, approved client, expiry, delegated scope and user roles. It connects to Exchange with its **separate, scoped backend application**. The client token is never forwarded to Exchange.
 
-## Connect it to OpenCode
+## Define what may happen automatically
 
-Use the example matching your installed OpenCode generation:
+The [example policy](examples/policy.example.json) specifies exact mailbox/delegate primary SMTP addresses, the rights allowed for each pair and the immutable Entra object IDs allowed to request, apply or review changes.
 
-- [OpenCode V2 configuration](examples/opencode.v2.json)
-- [OpenCode V1 configuration](examples/opencode.v1.json)
+- `approval_mode: "policy"` means administrator pre-authorisation. Allowed requests can be planned and applied in one conversation.
+- `approval_mode: "review"` requires a different authorised identity to approve the exact stored plan digest.
 
-Merge the example into your existing project configuration. Replace the example absolute project path with your checkout's full path. On Windows, forward slashes in the JSON path avoid backslash escaping.
+The normal operator needs `M365.Read`, `M365.Request` and `M365.Apply` app roles, plus matching policy entries. A role alone does not authorise every mailbox. A same-domain delegate is not enough: the specific address must be listed for that mailbox. Neither a reason string nor a claimed approver name grants authority.
 
-The server runs locally over **stdio**: OpenCode starts it as a child process and calls its tools. Running the `serve` command directly waits for an MCP client; it does not open a web page.
-
-```sh
-uv run shared-mailbox-mcp serve
-```
-
-OpenCode V2 places entries under `mcp.servers`; V1 uses entries directly under `mcp`. See the [official OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/).
-
-The V2 example selects `protocol: "legacy"` because this project uses the tested SDK v1. It avoids an unnecessary probe for the newer protocol before initialization.
-
-### First conversation
-
-Start with:
-
-> Use the shared mailbox tools. Tell me which mode the server is running in, then check jane@example.com on finance@example.com.
-
-Then:
-
-> Prepare a plan to give Jane both Full Access and Send As. Use the reason “demo access request”. Show me the exact changes.
-
-The response includes a plan ID. Review and approve that stored plan in a separate terminal using the same environment and state directory as the server:
-
-```sh
-uv run shared-mailbox-mcp approve PLAN_ID
-```
-
-The terminal shows the plan and asks you to confirm. Back in OpenCode:
-
-> Apply change plan PLAN_ID, then check the permissions again.
-
-Use the actual returned ID in both places. Plans expire after 15 minutes. If the current permissions or resolved identities have changed, prepare a new plan.
-
-For this review workflow, tell the coding assistant to show you the plan and wait for your terminal approval; it should not run the approval command itself. You can also apply an approved plan from the terminal with `uv run shared-mailbox-mcp apply PLAN_ID`, and inspect recent local events with `uv run shared-mailbox-mcp audit`.
+Protect the policy on the service host. Changing it stops further requests until restart; old plans cannot be applied under a different policy. Keep an authorised recovery operator even when normal changes use policy mode. The optional authenticated review/recovery CLI is documented in the deployment guides and performs interactive sign-in when invoked.
 
 ## Tools
 
 | Tool | Purpose |
 | --- | --- |
-| `server_status` | Show the active mode and configuration status. |
-| `inspect_shared_mailbox_access` | Check a specified user's direct Full Access and Send As grants on a specified shared mailbox. |
-| `plan_shared_mailbox_access` | Resolve the identities, compare requested grants with existing direct grants and save a plan. |
-| `get_change_plan` | Read a saved plan and its current status. |
-| `apply_change_plan` | Recheck and execute an approved, unexpired plan. |
+| `server_status` | Show mode, write status and resources visible to the authenticated operator. |
+| `inspect_shared_mailbox_access` | Read direct Full Access and Send As grants for an allowed mailbox/delegate pair. |
+| `plan_shared_mailbox_access` | Resolve identities, compare grants, bind the requester and save the exact change. |
+| `get_change_plan` | Read a caller-owned plan, or one the caller may review. |
+| `apply_change_plan` | Recheck the caller, policy, plan, identities and current state, then add missing grants. |
 
-Use complete **primary SMTP addresses**. This first version requires an exact mailbox and an exact user instead of resolving ambiguous display names. An alias or a sign-in UPN that differs from the recipient's primary email address is not accepted.
-
-`plan_shared_mailbox_access` accepts:
+For example, `plan_shared_mailbox_access` accepts:
 
 ```json
 {
   "mailbox": "finance@example.com",
   "user": "jane@example.com",
-  "permissions": ["FullAccess", "SendAs"],
-  "reason": "Approved Finance access request"
+  "permissions": ["FullAccess"],
+  "reason": "IT-1234"
 }
 ```
 
-## What the first version covers
+Use exact **primary SMTP addresses**. This version avoids ambiguous display names and aliases that differ from primary addresses. Plans expire after 15 minutes. Only their authenticated requester may apply them.
 
-The project manages direct grants to individual `UserMailbox` recipients on `SharedMailbox` targets. It reads permission metadata and adds missing grants. It does not read messages.
+## Scope and execution behaviour
 
-**Full Access and Send As are separate permissions.** Full Access permits access to the mailbox's contents; Send As permits sending using the mailbox's identity. The live adapter uses the relevant Exchange Online permission cmdlets. Microsoft's [delegate-permissions documentation](https://learn.microsoft.com/en-us/exchange/recipients-in-exchange-online/manage-permissions-for-recipients) describes these distinctions.
+Targets must be `SharedMailbox` recipients and delegates must be individual `UserMailbox` recipients. The adapter reads permission metadata and adds missing grants; it has no tools for reading messages or sending email. The grants are nevertheless powerful: Full Access permits access to mailbox contents, and Send As permits sending as that mailbox. See Microsoft's [delegate-permission documentation](https://learn.microsoft.com/en-us/exchange/recipients-in-exchange-online/manage-permissions-for-recipients).
 
-For new Full Access grants, this version uses `AutoMapping=false`. Existing grants are left as they are; their automapping configuration is not inferred or changed.
+New Full Access grants use `AutoMapping=false`. Existing grants remain unchanged. Permission removal, Send on Behalf, group expansion and Jira integration are outside this version. A missing direct grant does not prove that the user lacks group-derived access.
 
-The current scope excludes permission removal, Send on Behalf, group membership expansion, Jira integration and hosted HTTP deployment. “No direct grant found” is not a conclusion that the user has no effective access: group-based permissions are outside this first version's calculation.
+Plans are bound to the backend, tenant, policy, requester and resolved identities. The service rechecks state and serialises changes for each mailbox/delegate pair. After inspection, it rechecks policy and expiry immediately before attempting a grant.
 
-## How a change is handled
+A timeout or partial result may mean a remote change succeeded. Such outcomes require reconciliation against actual Exchange state; target claims remain held and grants are not blindly retried or automatically undone. A crashed worker left in `applying` is intentionally not unlocked by the remote reconciliation API. See the [recovery runbook](docs/HOSTING.md).
 
-1. Resolve the mailbox and user, and check the current direct grants.
-2. Save the exact requested permissions, missing permissions, identity snapshot and reason.
-3. Review and approve that plan through the local CLI.
-4. Recheck the environment, identities and permission state before applying it.
-5. Return the outcome and record the result locally.
+## Security and deployment
 
-Existing requested grants produce no additional grant. If only part of a multi-permission change succeeds, the result records that partial outcome. Inspect the current permissions before preparing another plan; a timeout is not proof that a remote change did not happen.
+The reference deployment separates the MCP client account from the credentialed service account. It includes loopback-only serving behind TLS, Host/Origin checks, request/process limits, protected files and state, bounded PowerShell output and sanitised errors. Live audit events go to SQLite and stderr for an independently managed collector.
 
-Approval is a workflow for a trusted local operator. It is **not an isolation boundary against a client that also has shell or filesystem access to the same account**. For an organisation-wide service, approval should come from your actual identity and change-management system.
+These controls depend on deployment. The service account must not share the AI shell's account or own writable source code. Exchange app permissions must be scoped and tested. External audit retention, certificate rotation and branch protection must actually be configured; repository templates do not enable them.
 
-## Configuration
+Production installation uses `uv sync --locked --no-dev --no-editable` under administrator control. The full dependency graph is in `uv.lock`, with the official MCP SDK pinned to **1.30.0**. Do not mix SDK v2 import examples into this v1 implementation.
 
-Demo mode is the default. The Exchange setup guide lists the live configuration and app prerequisites.
+GitHub Pages can host documentation. The Python/PowerShell MCP needs a backend; Pages cannot run it.
 
-| Variable | Use |
-| --- | --- |
-| `MAILBOX_MCP_MODE` | `demo` or `exchange`. |
-| `MAILBOX_MCP_STATE_DIR` | Optional directory for local state, plans and audit records. Use the same value for the server and approval CLI. |
-| `MAILBOX_MCP_ENABLE_WRITES` | Live grants require `true`; the live default is disabled. |
-| `MAILBOX_MCP_ALLOWED_MAILBOXES` | Exact shared-mailbox addresses allowed in Exchange mode, separated by commas. |
-| `MAILBOX_MCP_ALLOWED_USER_DOMAINS` | Allowed delegate email domains in Exchange mode, separated by commas. |
+## Tests and repository controls
 
-Environment variables must be present in the process that starts the server. A file containing variable names is not automatically loaded just because it exists in the project directory.
+```sh
+uv sync --locked --all-groups
+uv run --locked --no-sync python -m unittest discover -s tests -v
+uv run --locked --no-sync shared-mailbox-mcp demo
+```
 
-Local state contains mailbox addresses, permission snapshots, plan reasons and change results. Use a private state directory and avoid placing it in a source-code repository.
+The [workflow](.github/workflows/tests.yml) runs synthetic tests and the demo, scans application code and fetched Git history, and audits the complete dependency lock. Actions are pinned to commit SHAs. CI has read-only permissions and no tenant credentials. Check [GitHub Actions](https://github.com/cbruntooo/mcp-m365/actions/workflows/tests.yml) for evidence on the reviewed commit.
+
+[SECURITY.md](SECURITY.md) covers reporting, maintenance, scanner limits and branch-protection templates. [Security remediation](docs/SECURITY_REMEDIATION.md) maps the earlier findings to changes and outstanding deployment checks.
 
 ## Project structure
 
-| Path | Responsibility |
+| Path under `src/shared_mailbox_mcp/` | Responsibility |
 | --- | --- |
-| `src/shared_mailbox_mcp/server.py` | MCP tool definitions and stdio transport. |
-| `src/shared_mailbox_mcp/service.py` | Checks, planning and application workflow. |
-| `src/shared_mailbox_mcp/exchange.py` | Python-to-PowerShell Exchange adapter. |
-| `src/shared_mailbox_mcp/powershell/exchange_bridge.ps1` | Fixed Exchange commands with JSON input and output. |
-| `tests/` | Workflow, adapter and MCP protocol tests. |
-| `examples/` | OpenCode configuration examples. |
+| `auth.py`, `identity.py` | Verified Entra caller identity and app roles. |
+| `policy.py`, `config.py` | Administrator-owned exact resource/action policy. |
+| `server.py` | MCP tools, HTTP authentication, request controls and demo stdio. |
+| `service.py`, `store.py` | Plans, authorisation, execution claims and audit events. |
+| `exchange.py`, `runtime_security.py` | Protected configuration and bounded subprocess execution. |
+| `powershell/exchange_bridge.ps1` | Fixed Exchange commands and tenant/app checks. |
 
-The dependency is deliberately pinned to the tested **official MCP Python SDK 1.29.0**. Its `FastMCP` import differs from the current SDK v2 documentation. Upgrade the SDK and integration together, rather than mixing snippets from the two major versions.
-
-See [Sources](docs/SOURCES.md) for the official documentation used in the implementation.
-
-## Repository and CI
-
-This public repository shares the project and its synthetic demo. Keep the source, tests, documentation, example configurations and workflow in version control. Keep tenant credentials, certificate files and runtime state outside the repository.
-
-The included [GitHub Actions workflow](.github/workflows/tests.yml) runs on pushes and pull requests. It installs the package on Ubuntu with Python 3.12, runs the unittest suite and runs the isolated demo. It needs only read access to repository contents and no tenant secrets; it does not connect to Exchange Online.
-
-The workflow uses the stable major versions documented by [actions/checkout](https://github.com/actions/checkout) and [actions/setup-python](https://github.com/actions/setup-python). See [GitHub Actions](https://github.com/cbruntooo/mcp-m365/actions/workflows/tests.yml) for the current hosted test result. Hosted CI runs the synthetic workflow; it does not validate a live Exchange tenant.
+Deployment templates, client examples and guidance are in `deploy/`, `examples/` and `docs/`. Keep real configuration, certificates, passwords, tokens, tenant exports and runtime state outside this checkout. [Sources](docs/SOURCES.md) lists primary implementation references.
