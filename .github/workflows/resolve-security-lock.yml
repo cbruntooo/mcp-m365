@@ -1,0 +1,56 @@
+name: Resolve security dependency lock
+
+"on":
+  push:
+    branches:
+      - security/dependency-lock-bootstrap
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve public dependency lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Set up verified uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
+      - name: Resolve public dependencies
+        run: uv lock --default-index https://pypi.org/simple
+      - name: Return non-secret lock manifest
+        run: |
+          python - <<'PY'
+          import base64, hashlib
+          from pathlib import Path
+          data = Path("uv.lock").read_bytes()
+          print("BEGIN_MCP_UV_LOCK")
+          encoded = base64.b64encode(data).decode("ascii")
+          for start in range(0, len(encoded), 4000):
+              print("LOCK64:" + encoded[start:start + 4000])
+          print("LOCK_SHA256:" + hashlib.sha256(data).hexdigest())
+          print("END_MCP_UV_LOCK")
+          PY
+      - name: Clean locked install
+        run: uv sync --locked --all-groups
+      - name: Validate baseline behaviour
+        env:
+          MAILBOX_MCP_MODE: demo
+          MAILBOX_MCP_ENABLE_WRITES: "false"
+        run: uv run --locked --no-sync python -m unittest discover -s tests -v
+      - name: Audit resolved dependencies
+        run: |
+          uv export --locked --all-groups --no-emit-project --format requirements-txt --output-file /tmp/mcp-security-requirements.txt
+          uv run --locked --no-sync pip-audit --require-hashes --disable-pip --progress-spinner off -r /tmp/mcp-security-requirements.txt

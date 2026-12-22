@@ -1,14 +1,27 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "shared-mailbox-mcp"
-version = "0.1.0"
-description = "A local MCP server for checked, reviewed shared-mailbox permission grants."
+version = "0.2.0"
+description = "An authenticated MCP service for policy-controlled shared-mailbox permission grants."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["mcp==1.29.0"]
+dependencies = [
+    "mcp==1.29.0",
+    "PyJWT[crypto]==2.15.1",
+    "httpx==0.28.1",
+    "msal==1.40.0",
+]
+
+[dependency-groups]
+dev = [
+    "bandit==1.9.4",
+    "detect-secrets==1.5.0",
+    "pip-audit==2.10.1",
+    "setuptools==84.2.1",
+]
 
 [project.scripts]
 shared-mailbox-mcp = "shared_mailbox_mcp.cli:main"
