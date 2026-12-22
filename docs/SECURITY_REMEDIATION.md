@@ -6,7 +6,7 @@ Prepared on 22 December 2026 for version 0.2.0. The earlier assessment covered t
 
 The operator signs in through a registered MCP client. The client retains connection credentials and refreshes access tokens. Each request passes token validation and exact resource policy. `approval_mode: "policy"` authorises permitted plans automatically; the client can plan and apply in one conversation. Separate human approval applies only to `approval_mode: "review"`.
 
-Pre-authorisation is an administrator's policy decision, not evidence that each change received independent human review. A ticket reference or model instruction never adds authority. Expiry, revocation or identity policy can require sign-in again. The optional review CLI uses a fresh interactive login when invoked.
+Pre-authorisation is an administrator's policy decision, not evidence that each change received independent human review. A ticket reference or model instruction never adds authority. Expiry, revocation or identity policy can require sign-in again. The API does not implement continuous access evaluation; Entra role/session changes are not an immediate revocation check for an already-issued access token. Disable the service, or update its operator policy and restart, when an immediate stop is required. A systemd credential mount retains its current policy copy until restart. The optional review CLI uses a fresh interactive login when invoked.
 
 ## Findings and status
 
@@ -46,7 +46,7 @@ These defensive ATT&CK mappings describe the earlier assessment's scenarios. The
 
 | Scenario | ATT&CK category | Controls and remaining exposure |
 | --- | --- | --- |
-| Misuse of a cloud identity | [T1078.004: Cloud Accounts](https://attack.mitre.org/techniques/T1078/004/) | Token validation and per-resource policy; a valid stolen session can still exercise allowed rights until expiry/revocation. |
+| Misuse of a cloud identity | [T1078.004: Cloud Accounts](https://attack.mitre.org/techniques/T1078/004/) | Token validation and per-resource policy; a stolen access token can exercise allowed rights until expiry; an immediate stop requires service/policy action because continuous revocation is not implemented. |
 | Theft of a client/API token | [T1528: Steal Application Access Token](https://attack.mitre.org/techniques/T1528/) | TLS, secret-safe logs, protected client cache and no forwarding to Exchange. The endpoint account still needs protection. |
 | Credentials exposed to an AI shell | [T1552.001: Credentials In Files](https://attack.mitre.org/techniques/T1552/001/) | Separate service identity and protected mounts; root/service compromise remains in scope for host controls. |
 | Excessive mailbox delegation | [T1098.002: Additional Email Delegate Permissions](https://attack.mitre.org/techniques/T1098/002/) | Exact mailbox/delegate/right policy, caller-bound plans, state checks, audit and tenant-side scope. Review the authorised policies themselves. |

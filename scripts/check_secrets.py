@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -20,6 +21,16 @@ from typing import Iterator
 MAX_BLOB_BYTES = 8 * 1024 * 1024
 FORBIDDEN_SUFFIXES = {".pfx", ".p12", ".pem", ".key", ".db", ".sqlite", ".sqlite3"}
 FINE_GRAINED_GITHUB_TOKEN = re.compile(r"\bgithub_pat_[A-Za-z0-9_]{80,}\b")
+
+# Reviewed false positive: the exact synthetic userinfo URL on a reserved .test
+# host in AuthConfig's rejection test. Restrict the exception to its full line,
+# detector, current test path, and the one historical blob already published.
+# No file, history range, or other provider finding is exempted.
+REVIEWED_URL_FIXTURE_LINE_SHA256 = "2290e392f1e2a959603bf92d6c855d8e1837253b9a03456e45e56f760a7e124e"
+REVIEWED_URL_FIXTURE_LOCATIONS = {
+    "tests/test_auth.py",
+    "history:d86696a0cab206be0a608e3ba466f2b611a20a01",
+}
 
 
 class ScanError(Exception):
@@ -91,6 +102,12 @@ def scan_content(data: bytes, location: str) -> set[Finding]:
     findings: set[Finding] = set()
     for number, line in enumerate(content.splitlines(), start=1):
         for match in scan_line(line):
+            if (
+                match.type == "Basic Auth Credentials"
+                and location in REVIEWED_URL_FIXTURE_LOCATIONS
+                and hashlib.sha256(line.encode("utf-8")).hexdigest() == REVIEWED_URL_FIXTURE_LINE_SHA256
+            ):
+                continue
             # Do not retain, hash for output, verify, or print match.secret_value.
             findings.add(Finding(location, number, match.type))
         if FINE_GRAINED_GITHUB_TOKEN.search(line):

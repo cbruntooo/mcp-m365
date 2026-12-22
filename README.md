@@ -62,7 +62,7 @@ After connecting:
 
 The sequence is inspect → plan → apply → verify. Planning does not change Exchange. For a policy-authorised plan, the assistant can immediately call `apply_change_plan`; there is no human review endpoint to visit.
 
-The client holds an access token for this MCP API. The service validates the expected tenant, issuer, audience, approved client, expiry, delegated scope and user roles. It connects to Exchange with its **separate, scoped backend application**. The client token is never forwarded to Exchange.
+The client holds an access token for this MCP API. The service validates the expected tenant, issuer, audience, approved client, expiry, delegated scope and user roles. It connects to Exchange with its **separate, scoped backend application**. The client token is never forwarded to Exchange. This service does not implement continuous access evaluation: removing an Entra role or revoking a session does not immediately invalidate an already-issued token here. For an immediate stop, disable the service or remove the operator from policy and restart.
 
 ## Define what may happen automatically
 
@@ -73,7 +73,7 @@ The [example policy](examples/policy.example.json) specifies exact mailbox/deleg
 
 The normal operator needs `M365.Read`, `M365.Request` and `M365.Apply` app roles, plus matching policy entries. A role alone does not authorise every mailbox. A same-domain delegate is not enough: the specific address must be listed for that mailbox. Neither a reason string nor a claimed approver name grants authority.
 
-Protect the policy on the service host. Changing it stops further requests until restart; old plans cannot be applied under a different policy. Keep an authorised recovery operator even when normal changes use policy mode. The optional authenticated review/recovery CLI is documented in the deployment guides and performs interactive sign-in when invoked.
+Protect the policy on the service host and restart after updating it. The systemd credential mount is a snapshot: editing its source does not alter the running copy. A change to the active policy file is detected and blocks further requests until restart; old plans cannot be applied under a different policy. Keep an authorised recovery operator even when normal changes use policy mode. The optional authenticated review/recovery CLI is documented in the deployment guides and performs interactive sign-in when invoked.
 
 ## Tools
 

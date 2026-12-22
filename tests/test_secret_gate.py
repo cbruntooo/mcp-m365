@@ -91,6 +91,28 @@ class SecretGateTests(unittest.TestCase):
                     with self.assertRaises(gate.ScanError):
                         gate.scan_content(data, "unsupported")
 
+    @unittest.skipUnless(HAS_DETECT_SECRETS, "requires locked dev dependency detect-secrets")
+    def test_reviewed_synthetic_url_exception_is_exact_and_location_bound(self):
+        line = " " * 12 + '{"public_url": "' + "https://" + "user:password@" + 'mcp.example.test/mcp"},'
+        with gate.credential_detectors():
+            for location in gate.REVIEWED_URL_FIXTURE_LOCATIONS:
+                self.assertFalse(gate.scan_content(line.encode(), location))
+            self.assertTrue(gate.scan_content(line.encode(), "production.py"))
+            self.assertTrue(gate.scan_content(line.encode(), "history:" + "f" * 40))
+            changed = line.replace("password", "different-password")
+            self.assertTrue(gate.scan_content(changed.encode(), "tests/test_auth.py"))
+
+    @unittest.skipUnless(HAS_DETECT_SECRETS, "requires locked dev dependency detect-secrets")
+    def test_reviewed_fixture_does_not_exempt_other_lines_or_detectors(self):
+        line = " " * 12 + '{"public_url": "' + "https://" + "user:password@" + 'mcp.example.test/mcp"},'
+        token = "ghp_" + "C" * 36
+        with gate.credential_detectors():
+            separate_line = gate.scan_content((line + "\n" + token).encode(), "tests/test_auth.py")
+            same_line = gate.scan_content((line + token).encode(), "tests/test_auth.py")
+        self.assertEqual({finding.line for finding in separate_line}, {2})
+        self.assertTrue(any(finding.detector == "GitHub Token" for finding in same_line))
+        self.assertTrue(any(finding.detector == "Basic Auth Credentials" for finding in same_line))
+
 
 if __name__ == "__main__":
     unittest.main()
