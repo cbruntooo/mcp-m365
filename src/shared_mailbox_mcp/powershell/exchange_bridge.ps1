@@ -1,4 +1,4 @@
-#requires -Version 7.2
+#requires -Version 7.6
 <#
 Fixed Exchange Online bridge. Requests are JSON on stdin; no caller-supplied
 PowerShell is accepted. The parent process keeps this script's stdout private.
@@ -17,11 +17,20 @@ $DebugPreference = 'SilentlyContinue'
 $script:FailureCode = 'bridge_failed'
 $connected = $false
 $certificate = $null
+$certificatePassword = $null
 $response = $null
 
 function Stop-Bridge([string]$Code) {
     $script:FailureCode = $Code
     throw [System.InvalidOperationException]::new($Code)
+}
+
+function Read-BoundedText([System.IO.TextReader]$Reader, [int]$Maximum) {
+    # Allocate only the fixed budget plus one character used to detect overflow.
+    $buffer = [char[]]::new($Maximum + 1)
+    $count = $Reader.ReadBlock($buffer, 0, $buffer.Length)
+    if ($count -gt $Maximum) { Stop-Bridge 'invalid_request' }
+    return [string]::new($buffer, 0, $count)
 }
 
 function Assert-Email([object]$Value) {
@@ -58,6 +67,30 @@ function Get-RequiredGuid([object]$Value) {
         Stop-Bridge 'invalid_snapshot'
     }
     return $parsed.ToString()
+}
+
+function Assert-ConnectionIdentity {
+    # Read module-local connection metadata before any tenant lookup or write.
+    # A fresh -NoProfile process must have exactly one certificate connection.
+    $script:FailureCode = 'connection_mismatch'
+    $connections = @(Get-ConnectionInformation -ErrorAction Stop)
+    if ($connections.Count -ne 1) { Stop-Bridge 'connection_mismatch' }
+    $connection = $connections[0]
+    $expectedTenant = [guid]::Empty
+    $expectedApplication = [guid]::Empty
+    $actualTenant = [guid]::Empty
+    $actualApplication = [guid]::Empty
+    if (-not [guid]::TryParse([string]$env:MAILBOX_MCP_AUTH_TENANT_ID, [ref]$expectedTenant) -or
+        -not [guid]::TryParse([string]$env:EXO_APP_ID, [ref]$expectedApplication) -or
+        -not [guid]::TryParse([string]$connection.TenantID, [ref]$actualTenant) -or
+        -not [guid]::TryParse([string]$connection.AppId, [ref]$actualApplication) -or
+        $expectedTenant -eq [guid]::Empty -or $expectedApplication -eq [guid]::Empty -or
+        $actualTenant -ne $expectedTenant -or $actualApplication -ne $expectedApplication -or
+        $connection.CertificateAuthentication -isnot [bool] -or
+        $connection.CertificateAuthentication -ne $true -or
+        [string]$connection.State -cne 'Connected') {
+        Stop-Bridge 'connection_mismatch'
+    }
 }
 
 function Get-ResolvedState([string]$Mailbox, [string]$UserAddress) {
@@ -152,8 +185,8 @@ function Assert-ExpectedSnapshot([System.Collections.IDictionary]$Current, [Syst
 }
 
 try {
-    $raw = [Console]::In.ReadToEnd()
-    if ($raw.Length -eq 0 -or $raw.Length -gt 32768) { Stop-Bridge 'invalid_request' }
+    $raw = Read-BoundedText ([Console]::In) 32768
+    if ($raw.Length -eq 0) { Stop-Bridge 'invalid_request' }
     $script:FailureCode = 'invalid_request'
     $request = ConvertFrom-Json -InputObject $raw -AsHashtable -Depth 12 -ErrorAction Stop
     if ($request -isnot [System.Collections.IDictionary] -or
@@ -177,19 +210,40 @@ try {
     }
 
     $script:FailureCode = 'module_unavailable'
-    Import-Module ExchangeOnlineManagement -ErrorAction Stop | Out-Null
+    if (([string]$env:EXO_MODULE_VERSION) -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$') {
+        Stop-Bridge 'module_unavailable'
+    }
+    Import-Module ExchangeOnlineManagement -RequiredVersion $env:EXO_MODULE_VERSION -ErrorAction Stop | Out-Null
     $script:FailureCode = 'certificate_failed'
-    # A deployment can inject the password from its secret store. It is never
-    # part of the request, process arguments, returned JSON or application log.
+    # The credential mount is restricted and validated by the parent process.
+    # Password contents never enter environment variables or the tool request.
+    $reader = [System.IO.StreamReader]::new(
+        [string]$env:EXO_CERTIFICATE_PASSWORD_FILE,
+        [System.Text.UTF8Encoding]::new($false, $true)
+    )
+    try { $certificatePassword = Read-BoundedText $reader 4096 }
+    finally { $reader.Dispose() }
+    if ($certificatePassword.EndsWith("`r`n")) {
+        $certificatePassword = $certificatePassword.Substring(0, $certificatePassword.Length - 2)
+    }
+    elseif ($certificatePassword.EndsWith("`n")) {
+        $certificatePassword = $certificatePassword.Substring(0, $certificatePassword.Length - 1)
+    }
+    if ($certificatePassword.Length -eq 0 -or $certificatePassword.Contains("`n") -or
+        $certificatePassword.Contains("`r") -or $certificatePassword.Contains([char]0)) {
+        Stop-Bridge 'certificate_failed'
+    }
     $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
         [string]$env:EXO_CERTIFICATE_PATH,
-        [string]$env:EXO_CERTIFICATE_PASSWORD,
+        $certificatePassword,
         [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
     )
+    $certificatePassword = $null
     if (-not $certificate.HasPrivateKey) { Stop-Bridge 'certificate_failed' }
     $script:FailureCode = 'connection_failed'
     Connect-ExchangeOnline -AppId $env:EXO_APP_ID -Organization $env:EXO_ORGANIZATION -Certificate $certificate -ShowBanner:$false -ErrorAction Stop | Out-Null
     $connected = $true
+    Assert-ConnectionIdentity
 
     $state = Get-ResolvedState $mailbox $userAddress
     if (-not $write) {
@@ -248,6 +302,7 @@ finally {
         catch { }
     }
     if ($null -ne $certificate) { $certificate.Dispose() }
+    $certificatePassword = $null
 }
 
 [Console]::Out.WriteLine('__MAILBOX_MCP_JSON__' + ($response | ConvertTo-Json -Depth 12 -Compress))
