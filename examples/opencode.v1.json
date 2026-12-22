@@ -1,0 +1,20 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "shared-mailbox": {
+      "type": "local",
+      "command": [
+        "uv",
+        "run",
+        "--directory",
+        "/ABSOLUTE/PATH/mcp-m365",
+        "shared-mailbox-mcp",
+        "serve"
+      ],
+      "environment": {
+        "MAILBOX_MCP_MODE": "demo"
+      },
+      "enabled": true
+    }
+  }
+}
