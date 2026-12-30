@@ -134,7 +134,7 @@ The project manages direct grants to individual `UserMailbox` recipients on `Sha
 
 **Full Access and Send As are separate permissions.** Full Access permits access to the mailbox's contents; Send As permits sending using the mailbox's identity. The live adapter uses the relevant Exchange Online permission cmdlets. Microsoft's [delegate-permissions documentation](https://learn.microsoft.com/en-us/exchange/recipients-in-exchange-online/manage-permissions-for-recipients) describes these distinctions.
 
-For new Full Access grants, this version uses `AutoMapping=false`. Existing grants are left as they are; their automapping configuration is not inferred or changed.
+For new Full Access grants, this version uses `AutoMapping=false`. Grant operations leave existing grants unchanged; their automapping configuration is not inferred. Removal operates only on the selected direct grants.
 
 The current scope excludes Send on Behalf, group membership expansion, Jira-driven approval and hosted HTTP deployment. “No direct grant found” is not a conclusion that the user has no effective access: group-based permissions are outside this first version's calculation.
 
@@ -158,7 +158,7 @@ Demo mode is the default. The Exchange setup guide lists the live configuration 
 | --- | --- |
 | `MAILBOX_MCP_MODE` | `demo` or `exchange`. |
 | `MAILBOX_MCP_STATE_DIR` | Optional directory for local state, plans and audit records. Use the same value for the server and approval CLI. |
-| `MAILBOX_MCP_ENABLE_WRITES` | Live grants require `true`; the live default is disabled. |
+| `MAILBOX_MCP_ENABLE_WRITES` | Live grants and removals require `true`; the live default is disabled. |
 | `MAILBOX_MCP_ALLOWED_MAILBOXES` | Exact shared-mailbox addresses allowed in Exchange mode, separated by commas. |
 | `MAILBOX_MCP_ALLOWED_USER_DOMAINS` | Allowed delegate email domains in Exchange mode, separated by commas. |
 

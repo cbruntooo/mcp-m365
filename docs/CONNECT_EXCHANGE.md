@@ -2,7 +2,7 @@
 
 The demo runs without a tenant. This guide configures the included adapter for a Microsoft 365 commercial tenant with Exchange Online. Tenant authentication, role assignments and real mailbox operations still need validation in your own environment.
 
-The adapter grants **direct Full Access and Send As** to individual user mailboxes. It uses Exchange Online PowerShell and app certificate authentication.
+The adapter grants and removes **direct Full Access and Send As** permissions for individual user mailboxes, and can report direct permission entries on selected shared mailboxes. It uses Exchange Online PowerShell and app certificate authentication.
 
 ## 1. Install the local prerequisites
 
@@ -36,7 +36,7 @@ Microsoft documents the [app-only setup](https://learn.microsoft.com/en-us/power
 
 ## 3. Give the application the required Exchange commands
 
-Prefer a custom Exchange role group containing the required commands, with a recipient write scope limited to your intended shared mailboxes. The application needs read access sufficient to resolve the mailbox and delegate and inspect the relevant grants, plus the two add commands when you enable changes.
+Prefer a custom Exchange role group containing the required commands, with a recipient write scope limited to your intended shared mailboxes. The application needs read access sufficient to resolve the mailbox and delegate and inspect the relevant grants, plus the specific add/remove commands for the operations you enable.
 
 | Operation | Required Exchange capability |
 | --- | --- |
@@ -45,14 +45,18 @@ Prefer a custom Exchange role group containing the required commands, with a rec
 | Inspect grants | Read mailbox Full Access permissions and recipient Send As permissions. |
 | Grant Full Access | `Add-MailboxPermission`. |
 | Grant Send As | `Add-RecipientPermission`. |
+| Remove Full Access | `Remove-MailboxPermission`. |
+| Remove Send As | `Remove-RecipientPermission`. |
 
-The implemented read commands are `Get-EXOMailbox`, `Get-EXORecipient`, `Get-EXOMailboxPermission` and `Get-EXORecipientPermission`. When configuring RBAC, check their underlying Exchange read capabilities as well as the two add commands; the `Get-EXO*` names are module commands rather than a reason to assume a matching custom role already exists.
+The implemented read commands are `Get-EXOMailbox`, `Get-EXORecipient`, `Get-EXOMailboxPermission` and `Get-EXORecipientPermission`. When configuring RBAC, check their underlying Exchange read capabilities as well as the selected add/remove commands; the `Get-EXO*` names are module commands rather than a reason to assume a matching custom role already exists.
 
 The bridge script is the authoritative inventory of the commands used by this version. Your Exchange administrator can identify role membership using commands such as:
 
 ```powershell
 Get-ManagementRole -Cmdlet Add-MailboxPermission
 Get-ManagementRole -Cmdlet Add-RecipientPermission
+Get-ManagementRole -Cmdlet Remove-MailboxPermission
+Get-ManagementRole -Cmdlet Remove-RecipientPermission
 ```
 
 Then create reduced custom roles and a role group with the chosen recipient write scope. See [Get-ManagementRole](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/get-managementrole?view=exchange-ps) and [New-RoleGroup](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/new-rolegroup?view=exchange-ps).
@@ -150,3 +154,25 @@ Allow for Exchange propagation and check the user's client experience separately
 - This version does not configure sovereign-cloud endpoints, managed identity, delegated interactive authentication or remote multi-user hosting.
 
 Record your validated PowerShell/module versions and test-tenant outcome before using the same configuration for routine work.
+
+
+## Validate removal and reports
+
+Keep reporting read-only initially:
+
+```sh
+uv run shared-mailbox-mcp review finance@your-domain.example --format json
+```
+
+Reports list all direct trustees on the allowed mailbox, including groups/system identities; the delegate-domain allowlist restricts individual changes rather than filtering this report. Verify a known direct grant, an empty mailbox, and a permission-read failure in a test tenant. A failed report must not look like a successful empty result.
+
+For a deliberate test removal, enable the relevant `Remove-MailboxPermission` and `Remove-RecipientPermission` commands in the app's scoped Exchange roles. Use an exact test user and mailbox, inspect the existing permissions, and create a separate removal plan:
+
+```sh
+uv run shared-mailbox-mcp plan finance@your-domain.example test-user@your-domain.example --action remove --permissions FullAccess SendAs --reason "Approved lab validation"
+uv run shared-mailbox-mcp approve PLAN_ID
+uv run shared-mailbox-mcp apply PLAN_ID
+uv run shared-mailbox-mcp inspect finance@your-domain.example test-user@your-domain.example
+```
+
+Removal does not expand groups or prove the user has no effective access. An existing Full Access grant may have been configured with automapping; Outlook propagation remains a separate client-side check. Preserve unrelated permissions and inspect any partial/uncertain result before further action.
