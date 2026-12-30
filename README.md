@@ -2,13 +2,28 @@
 
 [![Tests](https://github.com/cbruntooo/mcp-m365/actions/workflows/tests.yml/badge.svg)](https://github.com/cbruntooo/mcp-m365/actions/workflows/tests.yml)
 
-A small MCP server for Microsoft 365 administration. Its first module checks and grants **direct Full Access and Send As permissions** on shared mailboxes.
+A small MCP server for Microsoft 365 administration. Its first module checks, grants, removes and reports **direct Full Access and Send As permissions** on shared mailboxes. Optional Jira Cloud integration links a change plan to a request and publishes its verified result.
 
 Ask an MCP client such as OpenCode:
 
 > Check whether jane@example.com has Full Access and Send As on finance@example.com. Prepare a plan for anything missing, with the reason “approved Finance access request”.
 
 The server checks the current permissions, stores a specific change plan, and applies that plan after you approve it in your terminal. A built-in demo lets you try the complete workflow without a Microsoft 365 tenant.
+
+## See the project
+
+[Recorded synthetic demo and interview walkthrough](docs/PORTFOLIO_DEMO.md) · [Architecture](docs/ARCHITECTURE.md) · [Jira setup](docs/JIRA.md)
+
+Developed by Craig Brunton with AI-assisted coding.
+
+```mermaid
+flowchart TD
+    Request["Inspect or request a change"] --> Plan["Store exact grant or removal plan"]
+    Plan --> Review["Operator reviews and approves"]
+    Review --> Apply["Recheck, apply and verify"]
+    Apply --> Audit["Local audit and optional Jira result"]
+    Request --> Report["Read-only access review report"]
+```
 
 ## Try the demo
 
@@ -96,7 +111,9 @@ For this review workflow, tell the coding assistant to show you the plan and wai
 | `inspect_shared_mailbox_access` | Check a specified user's direct Full Access and Send As grants on a specified shared mailbox. |
 | `plan_shared_mailbox_access` | Resolve the identities, compare requested grants with existing direct grants and save a plan. |
 | `get_change_plan` | Read a saved plan and its current status. |
-| `apply_change_plan` | Recheck and execute an approved, unexpired plan. |
+| `apply_change_plan` | Recheck and execute an approved, unexpired grant or removal plan. |
+| `plan_shared_mailbox_removal` | Prepare removal of selected direct grants; separate terminal approval remains required. |
+| `review_shared_mailbox_access` | List direct permission entries for selected allowed shared mailboxes. |
 
 Use complete **primary SMTP addresses**. This first version requires an exact mailbox and an exact user instead of resolving ambiguous display names. An alias or a sign-in UPN that differs from the recipient's primary email address is not accepted.
 
@@ -113,23 +130,23 @@ Use complete **primary SMTP addresses**. This first version requires an exact ma
 
 ## What the first version covers
 
-The project manages direct grants to individual `UserMailbox` recipients on `SharedMailbox` targets. It reads permission metadata and adds missing grants. It does not read messages.
+The project manages direct grants to individual `UserMailbox` recipients on `SharedMailbox` targets. It reads permission metadata, adds missing grants and removes selected existing direct grants. It does not read messages.
 
 **Full Access and Send As are separate permissions.** Full Access permits access to the mailbox's contents; Send As permits sending using the mailbox's identity. The live adapter uses the relevant Exchange Online permission cmdlets. Microsoft's [delegate-permissions documentation](https://learn.microsoft.com/en-us/exchange/recipients-in-exchange-online/manage-permissions-for-recipients) describes these distinctions.
 
 For new Full Access grants, this version uses `AutoMapping=false`. Existing grants are left as they are; their automapping configuration is not inferred or changed.
 
-The current scope excludes permission removal, Send on Behalf, group membership expansion, Jira integration and hosted HTTP deployment. “No direct grant found” is not a conclusion that the user has no effective access: group-based permissions are outside this first version's calculation.
+The current scope excludes Send on Behalf, group membership expansion, Jira-driven approval and hosted HTTP deployment. “No direct grant found” is not a conclusion that the user has no effective access: group-based permissions are outside this first version's calculation.
 
 ## How a change is handled
 
 1. Resolve the mailbox and user, and check the current direct grants.
-2. Save the exact requested permissions, missing permissions, identity snapshot and reason.
+2. Save the action, exact requested permissions, required changes, identity snapshot, reason and optional validated Jira issue link.
 3. Review and approve that plan through the local CLI.
 4. Recheck the environment, identities and permission state before applying it.
 5. Return the outcome and record the result locally.
 
-Existing requested grants produce no additional grant. If only part of a multi-permission change succeeds, the result records that partial outcome. Inspect the current permissions before preparing another plan; a timeout is not proof that a remote change did not happen.
+Existing requested grants produce no additional grant; absent direct permissions produce no additional removal. If only part of a multi-permission change succeeds, the result records that partial outcome. Inspect the current permissions before preparing another plan; a timeout is not proof that a remote change did not happen.
 
 Approval is a workflow for a trusted local operator. It is **not an isolation boundary against a client that also has shell or filesystem access to the same account**. For an organisation-wide service, approval should come from your actual identity and change-management system.
 
@@ -170,4 +187,30 @@ This public repository shares the project and its synthetic demo. Keep the sourc
 
 The included [GitHub Actions workflow](.github/workflows/tests.yml) runs on pushes and pull requests. It installs the package on Ubuntu with Python 3.12, runs the unittest suite and runs the isolated demo. It needs only read access to repository contents and no tenant secrets; it does not connect to Exchange Online.
 
+A separate PowerShell job installs Pester 5.7.1 and executes the real bridge request handler with mocked Exchange commands, covering grants, removals, reports and failure handling. It requires no tenant credentials.
+
 The workflow uses the stable major versions documented by [actions/checkout](https://github.com/actions/checkout) and [actions/setup-python](https://github.com/actions/setup-python). See [GitHub Actions](https://github.com/cbruntooo/mcp-m365/actions/workflows/tests.yml) for the current hosted test result. Hosted CI runs the synthetic workflow; it does not validate a live Exchange tenant.
+
+
+## Remove access
+
+```sh
+uv run shared-mailbox-mcp plan finance@example.com alex@example.com --action remove --permissions FullAccess --reason "Synthetic role change"
+uv run shared-mailbox-mcp approve PLAN_ID
+uv run shared-mailbox-mcp apply PLAN_ID
+```
+
+The existing `plan` command defaults to `--action grant`. Removal plans expire, require approval and recheck the original snapshot. Only requested direct permissions are removed; this does not establish complete offboarding or remove group-derived access. Partial and uncertain outcomes require review, not automatic retry.
+
+## Export an access review
+
+```sh
+uv run shared-mailbox-mcp review finance@example.com support@example.com
+uv run shared-mailbox-mcp review finance@example.com --format csv --output mailbox-review.csv
+```
+
+Select up to 20 allowed shared mailboxes. JSON includes scope and limitations; CSV includes scope on each row and marks empty mailboxes explicitly. Reports contain direct allow/deny entries and provider trustee identifiers, which may be users, groups, system identities or SIDs. Inherited entries and effective group access are excluded. A lookup error fails the report rather than returning misleading empty results. Keep live reports private. Output files are created exclusively and never overwrite an existing file.
+
+## Optional Jira request link
+
+Add `--ticket IT-123` when planning in configured Exchange mode. After a verified application, explicitly run `uv run shared-mailbox-mcp jira-sync PLAN_ID`. Ticket text never approves changes; publication is not exposed as an MCP tool. Setup and delivery semantics are in [Jira integration](docs/JIRA.md).

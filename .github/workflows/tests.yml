@@ -39,3 +39,23 @@ jobs:
         env:
           MAILBOX_MCP_STATE_DIR: ${{ runner.temp }}/shared-mailbox-mcp-ci
         run: python -m shared_mailbox_mcp demo
+
+  powershell:
+    name: Execute PowerShell bridge tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Pester
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -SkipPublisherCheck
+      - name: Run mocked Exchange bridge tests
+        shell: pwsh
+        run: |
+          Import-Module Pester -RequiredVersion 5.7.1
+          $result = Invoke-Pester -Path tests/powershell -PassThru -Output Detailed
+          if ($result.Result -ne 'Passed' -or $result.TotalCount -lt 1) { throw 'PowerShell bridge tests failed or did not run.' }

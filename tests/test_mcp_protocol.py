@@ -81,6 +81,8 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
                                 "plan_shared_mailbox_access",
                                 "get_change_plan",
                                 "apply_change_plan",
+                                "plan_shared_mailbox_removal",
+                                "review_shared_mailbox_access",
                             },
                         )
                         self.assertTrue(tools["inspect_shared_mailbox_access"].annotations.readOnlyHint)
@@ -149,7 +151,23 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
 
                         saved = result_data(await session.call_tool("get_change_plan", plan_args))
                         self.assertEqual(saved["status"], "applied")
+                        report = result_data(await session.call_tool("review_shared_mailbox_access", {
+                            "mailboxes": ["finance@example.com"]}))
+                        self.assertTrue(report["complete"])
+                        self.assertTrue(any(row["trustee"] == "jane@example.com" for row in report["mailboxes"][0]["entries"]))
+                        removal = result_data(await session.call_tool("plan_shared_mailbox_removal", {
+                            **identities, "permissions": ["FullAccess"], "reason": "Synthetic role change"}))
+                        self.assertEqual(removal["to_remove"], ["FullAccess"])
+                        removal_args = {"plan_id": removal["plan_id"]}
+                        self.assertTrue((await session.call_tool("apply_change_plan", removal_args)).isError)
+                        workflow.approve_plan(removal["plan_id"], actor="protocol-test-approver")
+                        removed = result_data(await session.call_tool("apply_change_plan", removal_args))
+                        self.assertEqual(removed["status"], "applied")
+                        self.assertFalse(removed["result"]["access"]["full_access"])
+                        self.assertTrue(removed["result"]["access"]["send_as"])
+
 
 
 if __name__ == "__main__":
     unittest.main()
+

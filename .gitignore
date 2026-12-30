@@ -17,3 +17,8 @@ dist/
 .state/
 .test-state/
 .DS_Store
+
+
+# Local review exports may contain tenant identities.
+mailbox-review*.csv
+mailbox-review*.json

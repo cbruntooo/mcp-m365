@@ -61,6 +61,14 @@ def parser() -> argparse.ArgumentParser:
     plan.add_argument("user")
     plan.add_argument("--permissions", nargs="+", required=True, choices=["FullAccess", "SendAs"])
     plan.add_argument("--reason", required=True)
+    plan.add_argument("--action", choices=["grant", "remove"], default="grant")
+    plan.add_argument("--ticket", help="Validate and link an allowed Jira Cloud issue key.")
+    report = subs.add_parser("review", help="Export direct permission entries for selected shared mailboxes.")
+    report.add_argument("mailboxes", nargs="+")
+    report.add_argument("--format", choices=["json", "csv"], default="json")
+    report.add_argument("--output", help="Create a new private report file; existing files are never overwritten.")
+    sync = subs.add_parser("jira-sync", help="Explicitly publish a linked plan's verified result to Jira.")
+    sync.add_argument("plan_id")
     for name, help_text in [("show", "Show a stored plan."), ("approve", "Review and approve one exact plan locally."),
                             ("apply", "Apply an already approved, unexpired plan.")]:
         item = subs.add_parser(name, help=help_text)
@@ -85,7 +93,24 @@ def main() -> None:
         elif args.command == "inspect":
             show(service.inspect_access(args.mailbox, args.user))
         elif args.command == "plan":
-            show(service.plan_access(args.mailbox, args.user, args.permissions, args.reason))
+            show(service.plan_access(args.mailbox, args.user, args.permissions, args.reason, args.action, args.ticket))
+        elif args.command == "review":
+            from .reports import csv_report
+            report = service.review_access(args.mailboxes)
+            content = csv_report(report) if args.format == "csv" else json.dumps(report, indent=2) + "\n"
+            if args.output:
+                import os
+                fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8", newline="") as output:
+                    output.write(content)
+                show({"saved": str(Path(args.output).resolve()), "scope": report["scope"]})
+            else:
+                print(content, end="")
+        elif args.command == "jira-sync":
+            outcome = service.sync_jira(args.plan_id)
+            show(outcome)
+            if outcome["status"] != "sent":
+                raise SystemExit(2)
         elif args.command == "show":
             show(service.get_plan(args.plan_id))
         elif args.command == "approve":
@@ -118,3 +143,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
