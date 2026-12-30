@@ -11,9 +11,14 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
+import threading
 from typing import Any
 from uuid import UUID
+
+from .runtime_security import (
+    ProcessDeadlineError, ProcessOutputLimitError, RuntimeSecurityError,
+    require_private_file, require_trusted_code_file, run_bounded_process,
+)
 
 
 class ExchangeError(RuntimeError):
@@ -25,6 +30,14 @@ _DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9\-
 _PERMISSIONS = frozenset({"FullAccess", "SendAs"})
 _MARKER = "__MAILBOX_MCP_JSON__"
 _MAX_RESPONSE = 256 * 1024
+_RUNTIME_ENV = frozenset({"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ"})
+_EXCHANGE_ENV = frozenset({
+    "EXO_ORGANIZATION", "EXO_APP_ID", "EXO_CERTIFICATE_PATH",
+    "EXO_CERTIFICATE_PASSWORD_FILE", "EXO_PWSH_PATH", "EXO_TIMEOUT_SECONDS",
+    "EXO_MODULE_VERSION", "MAILBOX_MCP_ALLOWED_MAILBOXES",
+    "MAILBOX_MCP_ALLOWED_USER_DOMAINS", "MAILBOX_MCP_ENABLE_WRITES",
+    "MAILBOX_MCP_AUTH_TENANT_ID",
+})
 _ERRORS = {
     "invalid_request": "Exchange rejected an invalid bridge request.",
     "scope_denied": "The mailbox or user is outside the configured Exchange scope.",
@@ -32,6 +45,7 @@ _ERRORS = {
     "module_unavailable": "Install the ExchangeOnlineManagement PowerShell module before using live mode.",
     "certificate_failed": "The Exchange certificate could not be loaded. Check the configured PFX and password.",
     "connection_failed": "Exchange sign-in failed. Check application consent, certificate and Exchange role assignments.",
+    "connection_mismatch": "The Exchange connection does not match the configured tenant and application identity. No mailbox operation was started.",
     "lookup_failed": "Exchange could not read the exact mailbox, user or permission records. Check the primary SMTP addresses and app permissions.",
     "unsupported_target": "Live mode supports a SharedMailbox target and an individual UserMailbox delegate only.",
     "ambiguous_identity": "Exchange did not return exactly the requested primary SMTP identities.",
@@ -94,13 +108,20 @@ class ExchangeProvider:
     """A single configured tenant; environment changes require a server restart.
 
     Required: EXO_ORGANIZATION, EXO_APP_ID, EXO_CERTIFICATE_PATH,
-    MAILBOX_MCP_ALLOWED_MAILBOXES and MAILBOX_MCP_ALLOWED_USER_DOMAINS.
-    Optional: EXO_CERTIFICATE_PASSWORD, EXO_PWSH_PATH, EXO_TIMEOUT_SECONDS.
+    EXO_CERTIFICATE_PASSWORD_FILE, EXO_MODULE_VERSION,
+    MAILBOX_MCP_AUTH_TENANT_ID, MAILBOX_MCP_ALLOWED_MAILBOXES and
+    MAILBOX_MCP_ALLOWED_USER_DOMAINS.
+    Optional: EXO_PWSH_PATH, EXO_TIMEOUT_SECONDS.
     Writes additionally require MAILBOX_MCP_ENABLE_WRITES=true.
     """
 
+    _execution_slots = threading.BoundedSemaphore(2)
+
     def __init__(self) -> None:
-        self._environment = dict(os.environ)
+        # Do not inherit unrelated cloud, source-control or model credentials.
+        self._environment = {key: value for key, value in os.environ.items()
+                             if key in _RUNTIME_ENV | _EXCHANGE_ENV}
+        self._legacy_password_present = "EXO_CERTIFICATE_PASSWORD" in os.environ
         self._script = Path(__file__).parent / "powershell" / "exchange_bridge.ps1"
 
     def _check_scope(self, mailbox: str, user: str, *, write: bool) -> tuple[str, str]:
@@ -122,6 +143,8 @@ class ExchangeProvider:
 
     def _connection(self) -> tuple[str, int, dict[str, str]]:
         environment = self._environment.copy()
+        if self._legacy_password_present:
+            raise ExchangeError("Remove EXO_CERTIFICATE_PASSWORD; supply EXO_CERTIFICATE_PASSWORD_FILE from protected service storage.")
         organization = environment.get("EXO_ORGANIZATION", "").strip().lower()
         if not re.fullmatch(r"[a-z0-9][a-z0-9\-]*\.onmicrosoft\.com", organization):
             raise ExchangeError("Set EXO_ORGANIZATION to the tenant's primary .onmicrosoft.com domain.")
@@ -132,11 +155,23 @@ class ExchangeProvider:
         if UUID(app_id).int == 0:
             raise ExchangeError("Set EXO_APP_ID to the application client ID.")
         try:
-            certificate = Path(environment.get("EXO_CERTIFICATE_PATH", "")).expanduser().resolve(strict=True)
-        except (OSError, RuntimeError):
-            raise ExchangeError("Set EXO_CERTIFICATE_PATH to an existing PFX certificate file.") from None
-        if not certificate.is_file() or certificate.suffix.lower() not in {".pfx", ".p12"}:
-            raise ExchangeError("Set EXO_CERTIFICATE_PATH to an existing PFX certificate file.")
+            expected_tenant = UUID(environment.get("MAILBOX_MCP_AUTH_TENANT_ID", ""))
+        except ValueError:
+            raise ExchangeError("Set MAILBOX_MCP_AUTH_TENANT_ID to the authorised tenant ID.") from None
+        if expected_tenant.int == 0:
+            raise ExchangeError("Set MAILBOX_MCP_AUTH_TENANT_ID to the authorised tenant ID.")
+        try:
+            certificate = require_private_file(environment.get("EXO_CERTIFICATE_PATH", ""))
+            password_file = require_private_file(environment.get("EXO_CERTIFICATE_PASSWORD_FILE", ""))
+            if certificate.suffix.lower() not in {".pfx", ".p12"} or not 0 < certificate.stat().st_size <= 1024 * 1024:
+                raise RuntimeSecurityError("Invalid certificate file.")
+            if not 0 < password_file.stat().st_size <= 4096:
+                raise RuntimeSecurityError("Invalid password file.")
+        except (OSError, RuntimeSecurityError):
+            raise ExchangeError("Configure private, owned PFX and password files with no symlink paths or access for other users.") from None
+        module_version = environment.get("EXO_MODULE_VERSION", "").strip()
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?", module_version):
+            raise ExchangeError("Set EXO_MODULE_VERSION to the exact reviewed ExchangeOnlineManagement module version.")
         try:
             timeout = int(environment.get("EXO_TIMEOUT_SECONDS", "120"))
         except ValueError:
@@ -144,30 +179,45 @@ class ExchangeProvider:
         if not 10 <= timeout <= 300:
             raise ExchangeError("EXO_TIMEOUT_SECONDS must be an integer between 10 and 300.")
         executable = shutil.which(environment.get("EXO_PWSH_PATH", "pwsh"))
-        if not executable:
+        if not executable or not Path(executable).is_absolute():
             raise ExchangeError("PowerShell 7 is required for live mode. Install pwsh or set EXO_PWSH_PATH.")
-        if not self._script.is_file():
-            raise ExchangeError("The packaged Exchange bridge script is missing. Reinstall this project.")
+        try:
+            # Package-managed executable symlinks are normal. Resolve the chosen
+            # executable once, then validate and invoke that trusted real path.
+            executable = str(require_trusted_code_file(Path(executable).resolve(strict=True)))
+            if not os.access(executable, os.X_OK):
+                raise RuntimeSecurityError("The selected runtime is not executable.")
+            require_trusted_code_file(self._script)
+        except (OSError, RuntimeSecurityError):
+            raise ExchangeError("Install PowerShell and the Exchange bridge in owned paths which other users cannot modify.") from None
         environment["EXO_ORGANIZATION"] = organization
         environment["EXO_APP_ID"] = app_id
+        environment["MAILBOX_MCP_AUTH_TENANT_ID"] = str(expected_tenant)
         environment["EXO_CERTIFICATE_PATH"] = str(certificate)
+        environment["EXO_CERTIFICATE_PASSWORD_FILE"] = str(password_file)
+        environment["EXO_MODULE_VERSION"] = module_version
         return executable, timeout, environment
 
     def _invoke(self, payload: dict[str, Any]) -> Any:
         executable, timeout, environment = self._connection()
         arguments = [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(self._script)]
+        if not self._execution_slots.acquire(blocking=False):
+            raise ExchangeError("The Exchange executor is busy. No new call was started.")
         try:
-            # subprocess.run kills and waits for the child if its timeout expires.
-            # Tool inputs are stdin JSON, never PowerShell expressions or arguments.
-            completed = subprocess.run(
+            completed = run_bounded_process(
                 arguments, input=json.dumps(payload, separators=(",", ":")),
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=timeout, check=False, shell=False, env=environment,
+                timeout=timeout, env=environment,
             )
-        except subprocess.TimeoutExpired:
+        except ProcessDeadlineError:
             raise ExchangeError("The Exchange call timed out. A change may have reached Exchange; inspect access before creating a new plan.") from None
+        except ProcessOutputLimitError:
+            raise ExchangeError("The Exchange call exceeded an output limit. A change may have reached Exchange; inspect access before creating a new plan.") from None
+        except RuntimeSecurityError:
+            raise ExchangeError("The Exchange request could not run within the configured runtime security limits.") from None
         except OSError:
             raise ExchangeError("The Exchange PowerShell process could not be started.") from None
+        finally:
+            self._execution_slots.release()
         # Never return raw stdout/stderr: external modules can include credentials
         # or tenant details in their errors. Only the fixed envelope is accepted.
         if not isinstance(completed.stdout, str) or len(completed.stdout) > _MAX_RESPONSE:

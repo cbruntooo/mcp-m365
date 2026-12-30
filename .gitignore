@@ -16,4 +16,11 @@ dist/
 *.db-wal
 .state/
 .test-state/
+.audit/
+.secrets/
+*.token-cache.json
+*.sqlite
+*.sqlite3
+.coverage
+htmlcov/
 .DS_Store

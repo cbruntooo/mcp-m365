@@ -8,6 +8,7 @@
         "command": [
           "uv",
           "run",
+          "--locked",
           "--directory",
           "/ABSOLUTE/PATH/mcp-m365",
           "shared-mailbox-mcp",

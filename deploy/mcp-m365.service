@@ -1,0 +1,66 @@
+[Unit]
+Description=Authenticated Microsoft 365 shared-mailbox MCP service
+Documentation=https://github.com/cbruntooo/mcp-m365
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mcp-m365
+Group=mcp-m365
+WorkingDirectory=/opt/mcp-m365
+ExecStart=/opt/mcp-m365/.venv/bin/shared-mailbox-mcp serve-http
+
+# Root-owned configuration contains non-secret IDs and scope settings only.
+# Keep the live mode, loopback listener, state and credential paths out of that file.
+EnvironmentFile=/etc/mcp-m365/service.env
+Environment=MAILBOX_MCP_MODE=exchange
+Environment=MAILBOX_MCP_BIND_HOST=127.0.0.1
+Environment=MAILBOX_MCP_PORT=8000
+Environment=MAILBOX_MCP_STATE_DIR=/var/lib/mcp-m365
+Environment=PATH=/opt/mcp-m365/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+
+# Source files must be root-owned and private. systemd supplies private,
+# read-only copies to this service. Password contents never enter the environment.
+LoadCredential=exchange.pfx:/etc/mcp-m365/credentials/exchange.pfx
+LoadCredential=exchange-password:/etc/mcp-m365/credentials/exchange-password
+LoadCredential=policy.json:/etc/mcp-m365/policy.json
+Environment=EXO_CERTIFICATE_PATH=%d/exchange.pfx
+Environment=EXO_CERTIFICATE_PASSWORD_FILE=%d/exchange-password
+Environment=MAILBOX_MCP_POLICY_FILE=%d/policy.json
+
+StateDirectory=mcp-m365
+StateDirectoryMode=0700
+RuntimeDirectory=mcp-m365
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/mcp-m365
+
+# Keep one process for this SQLite deployment. Stop its PowerShell children too.
+KillMode=control-group
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mcp-m365
+
+[Install]
+WantedBy=multi-user.target

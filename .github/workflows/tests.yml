@@ -1,41 +1,121 @@
-name: Tests
+name: Tests and security
 
 "on":
   push:
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 7 * * 1"
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_DEFAULT_INDEX: https://pypi.org/simple
+
 jobs:
   test:
     name: Python tests and isolated demo
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       MAILBOX_MCP_MODE: demo
       MAILBOX_MCP_ENABLE_WRITES: "false"
 
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-
-      - name: Install package
-        run: python -m pip install .
-
+      - name: Set up verified uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
+      - name: Install exact locked dependencies
+        run: uv sync --locked --all-groups
       - name: Run tests
         env:
-          MAILBOX_MCP_STATE_DIR: ${{ runner.temp }}/shared-mailbox-mcp-ci
-        run: python -m unittest discover -s tests -v
-
+          MAILBOX_MCP_STATE_DIR: ${{ runner.temp }}/shared-mailbox-mcp-tests
+        run: uv run --locked --no-sync python -m unittest discover -s tests -v
+      - name: Parse PowerShell bridge without executing it
+        shell: pwsh
+        run: |
+          $bridgeScriptPath = Join-Path $env:GITHUB_WORKSPACE 'src/shared_mailbox_mcp/powershell/exchange_bridge.ps1'
+          $bridgeTokens = $null
+          $bridgeParseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            $bridgeScriptPath, [ref]$bridgeTokens, [ref]$bridgeParseErrors
+          )
+          if ($bridgeParseErrors.Count -gt 0) {
+            foreach ($bridgeParseError in $bridgeParseErrors) {
+              Write-Output ('PowerShell syntax error {0} at line {1}, column {2}' -f
+                $bridgeParseError.ErrorId,
+                $bridgeParseError.Extent.StartLineNumber,
+                $bridgeParseError.Extent.StartColumnNumber)
+            }
+            throw 'PowerShell bridge syntax validation failed.'
+          }
+          Write-Output 'PowerShell bridge syntax validation passed; the script was not executed.'
       - name: Run isolated demo
         env:
-          MAILBOX_MCP_STATE_DIR: ${{ runner.temp }}/shared-mailbox-mcp-ci
-        run: python -m shared_mailbox_mcp demo
+          MAILBOX_MCP_STATE_DIR: ${{ runner.temp }}/shared-mailbox-mcp-demo
+        run: uv run --locked --no-sync python -m shared_mailbox_mcp demo
+
+  security:
+    name: Security checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out complete repository history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Set up verified uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          enable-cache: false
+      - name: Install exact locked dependencies
+        run: uv sync --locked --all-groups
+      - name: Scan source and fetched Git history for credential formats
+        run: uv run --locked --no-sync python scripts/check_secrets.py --history
+      - name: Scan application code for medium and high severity issues
+        run: uv run --locked --no-sync bandit -r src/shared_mailbox_mcp --severity-level medium --confidence-level medium
+      - name: Audit complete locked dependency graph
+        run: |
+          uv run --locked --no-sync python scripts/export_audit_requirements.py "$RUNNER_TEMP/mcp-requirements.txt"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "dependency-audit.json"
+          result = subprocess.run([
+              "uv", "run", "--locked", "--no-sync", "pip-audit",
+              "--require-hashes", "--disable-pip", "--progress-spinner", "off",
+              "--format", "json", "--output", str(report),
+              "-r", str(Path(os.environ["RUNNER_TEMP"]) / "mcp-requirements.txt"),
+          ], check=False)
+          if report.exists():
+              print("BEGIN_DEPENDENCY_AUDIT_JSON")
+              print(report.read_text())
+              print("END_DEPENDENCY_AUDIT_JSON")
+          sys.exit(result.returncode)
+          PY

@@ -20,10 +20,21 @@ Official documentation checked on **22 December 2026**. Product documentation ch
 
 | Source | Used for |
 | --- | --- |
-| [Official MCP Python SDK repository](https://github.com/modelcontextprotocol/python-sdk) | The official SDK; this project pins the installed and tested v1 package to `mcp==1.29.0`. |
+| [Official MCP Python SDK repository](https://github.com/modelcontextprotocol/python-sdk) | The official SDK; this project pins the reviewed v1 dependency to `mcp==1.30.0`; see the exact commit CI result for clean-environment validation. |
 | [Current MCP Python SDK documentation](https://py.sdk.modelcontextprotocol.io/) | Current documentation is for v2; do not mix its import examples with the pinned v1 dependency. |
-| [OpenCode MCP servers](https://opencode.ai/docs/mcp-servers/) | Local stdio connections and the current V2 `mcp.servers` configuration format. |
+| [OpenCode MCP servers](https://opencode.ai/docs/mcp-servers/) | Local stdio, remote HTTP, PKCE/refresh and the current V2 `mcp.servers` / snake_case OAuth configuration format. |
 | [uv installation](https://docs.astral.sh/uv/getting-started/installation/) | Installing the Python environment/package runner on the user's operating system. |
+
+## Authentication and deployment references
+
+| Source | Used for |
+| --- | --- |
+| [MCP HTTP authorisation](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) | Resource server, discovery, client registration, access-token and audience requirements for the pinned protocol generation. |
+| [Microsoft access tokens](https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens) | API-owned token validation, audience and requestedAccessTokenVersion. |
+| [Microsoft redirect URI rules](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url) | Public desktop loopback registration and matching redirect paths. |
+| [Get-ConnectionInformation](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/get-connectioninformation?view=exchange-ps) | Expected Exchange tenant/application/certificate session verification. |
+| [PyJWT](https://pyjwt.readthedocs.io/en/stable/) | Maintained JWT validation and key discovery. |
+| [Microsoft MSAL Python](https://learn.microsoft.com/en-us/entra/msal/python/) | Optional interactive public review client. |
 
 ## What is verified by this project and what is not
 

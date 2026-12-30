@@ -1,0 +1,25 @@
+{
+    # Disable the local administrative API so the MCP worker cannot reconfigure
+    # the proxy over loopback. Apply config changes with a managed service restart.
+    admin off
+}
+
+# Replace this placeholder with a domain you control and configure its DNS.
+# .example is a documentation domain; it will not obtain a public certificate.
+mcp.your-domain.example {
+    request_body {
+        max_size 32768
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        -Server
+    }
+
+    # Preserve the original path, Host and Authorization headers. The backend
+    # verifies the bearer token itself. Discovery and review routes share this host.
+    reverse_proxy 127.0.0.1:8000
+
+    # Do not enable request-body, bearer-token or log_credentials logging.
+    # Application audit events go to the separately controlled system journal.
+}
