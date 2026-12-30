@@ -37,9 +37,9 @@ _ERRORS = {
     "ambiguous_identity": "Exchange did not return exactly the requested primary SMTP identities.",
     "invalid_snapshot": "Exchange returned incomplete or unexpected permission data; no assumption about access was made.",
     "stale_snapshot": "The mailbox, user or permissions changed after planning. Inspect access and create a new plan.",
-    "denied_permission": "A deny entry was found for this user; automatic grants are blocked.",
-    "hidden_mailbox": "The target mailbox is hidden from address lists; automatic grants are blocked.",
-    "grant_failed": "Exchange did not confirm this grant. Its outcome may be uncertain; inspect before creating a new plan.",
+    "denied_permission": "A deny entry was found for this user; automatic changes are blocked.",
+    "hidden_mailbox": "The target mailbox is hidden from address lists; automatic changes are blocked.",
+    "grant_failed": "Exchange did not confirm this change. Its outcome may be uncertain; inspect before creating a new plan.",
     "not_attempted": "This permission was not attempted after an earlier failure.",
     "verification_failed": "The post-change permission check failed. Inspect access before taking further action.",
     "bridge_failed": "The Exchange bridge failed. Inspect access before retrying a change.",
@@ -196,6 +196,21 @@ class ExchangeProvider:
         return result
 
     def grant(self, mailbox: str, user: str, permissions: list[str], expected: dict[str, Any]) -> dict[str, Any]:
+        return self._change(mailbox, user, permissions, expected, "grant")
+
+    def remove(self, mailbox: str, user: str, permissions: list[str], expected: dict[str, Any]) -> dict[str, Any]:
+        return self._change(mailbox, user, permissions, expected, "remove")
+
+    def review(self, mailbox: str) -> dict:
+        from .reports import validate_review
+        mailbox = _email(mailbox)
+        allowed = {_email(m.strip()) for m in self._environment.get("MAILBOX_MCP_ALLOWED_MAILBOXES", "").split(",") if m.strip()}
+        if mailbox not in allowed:
+            raise ExchangeError(_ERRORS["scope_denied"])
+        return validate_review(self._invoke({"operation": "review", "mailbox": mailbox}), mailbox, "exchange")
+
+    def _change(self, mailbox: str, user: str, permissions: list[str], expected: dict[str, Any], action: str) -> dict[str, Any]:
+        changed_key, unchanged_key = ("removed", "already_absent") if action == "remove" else ("added", "already_present")
         mailbox, user = self._check_scope(mailbox, user, write=True)
         if not isinstance(permissions, list) or not permissions or any(not isinstance(p, str) or p not in _PERMISSIONS for p in permissions) or len(set(permissions)) != len(permissions):
             raise ExchangeError("Only distinct FullAccess and SendAs grants are supported.")
@@ -207,17 +222,17 @@ class ExchangeProvider:
         if expected["hidden_from_address_lists"]:
             raise ExchangeError(_ERRORS["hidden_mailbox"])
         result = self._invoke({
-            "operation": "grant", "mailbox": mailbox, "user": user,
+            "operation": action, "mailbox": mailbox, "user": user,
             "permissions": permissions, "expected": expected,
         })
         if not isinstance(result, dict):
             raise ExchangeError("Exchange returned an invalid grant result; inspect access before continuing.")
         requested = set(permissions)
-        for key in ("added", "already_present"):
+        for key in (changed_key, unchanged_key):
             values = result.get(key)
             if not isinstance(values, list) or any(not isinstance(p, str) or p not in requested for p in values) or len(values) != len(set(values)):
                 raise ExchangeError("Exchange returned an invalid grant result; inspect access before continuing.")
-        if set(result["added"]) & set(result["already_present"]):
+        if set(result[changed_key]) & set(result[unchanged_key]):
             raise ExchangeError("Exchange returned an inconsistent grant result; inspect access before continuing.")
         errors = result.get("errors")
         if not isinstance(errors, dict) or any(key not in requested | {"verification"} for key in errors):
@@ -225,7 +240,7 @@ class ExchangeProvider:
         safe_errors = {key: _ERRORS.get(code, _ERRORS["grant_failed"]) for key, code in errors.items() if isinstance(code, str)}
         if len(safe_errors) != len(errors):
             raise ExchangeError("Exchange returned an invalid grant result; inspect access before continuing.")
-        accounted = set(result["added"]) | set(result["already_present"]) | set(errors)
+        accounted = set(result[changed_key]) | set(result[unchanged_key]) | set(errors)
         if not requested.issubset(accounted):
             raise ExchangeError("Exchange did not account for every requested permission; inspect access before continuing.")
         snapshot = _snapshot(result["snapshot"]) if result.get("snapshot") is not None else None
@@ -233,4 +248,5 @@ class ExchangeProvider:
             safe_errors["verification"] = _ERRORS["verification_failed"]
         elif any(snapshot[key] != expected[key] for key in ("mailbox", "mailbox_id", "user", "user_id")):
             safe_errors["verification"] = "The post-change identities no longer match the approved identities. Inspect access before continuing."
-        return {"added": result["added"], "already_present": result["already_present"], "errors": safe_errors, "snapshot": snapshot}
+        return {changed_key: result[changed_key], unchanged_key: result[unchanged_key], "errors": safe_errors, "snapshot": snapshot}
+

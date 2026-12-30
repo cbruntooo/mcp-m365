@@ -7,6 +7,8 @@ Only one sanitised result envelope is returned to Python.
 Uses supported Get-EXO* / Add-* cmdlets and certificate app-only authentication.
 This implements direct grants only, not an effective-access/group expansion.
 #>
+param([switch]$LibraryOnly)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -151,19 +153,69 @@ function Assert-ExpectedSnapshot([System.Collections.IDictionary]$Current, [Syst
     }
 }
 
+function New-BridgeCertificate {
+    return [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+        [string]$env:EXO_CERTIFICATE_PATH,
+        [string]$env:EXO_CERTIFICATE_PASSWORD,
+        [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
+    )
+}
+
+function Get-MailboxReview([string]$Mailbox) {
+    $script:FailureCode = 'lookup_failed'
+    $targets = @(Get-EXOMailbox -PrimarySmtpAddress $Mailbox -Properties @(
+        'PrimarySmtpAddress', 'ExternalDirectoryObjectId', 'RecipientTypeDetails'
+    ) -ResultSize 2 -ErrorAction Stop)
+    if ($targets.Count -ne 1 -or ([string]$targets[0].PrimarySmtpAddress).ToLowerInvariant() -cne $Mailbox) {
+        Stop-Bridge 'ambiguous_identity'
+    }
+    if ([string]$targets[0].RecipientTypeDetails -cne 'SharedMailbox') { Stop-Bridge 'unsupported_target' }
+    $id = Get-RequiredGuid $targets[0].ExternalDirectoryObjectId
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($row in @(Get-EXOMailboxPermission -ExternalDirectoryObjectId $id -ResultSize Unlimited -ErrorAction Stop)) {
+        if (@($row.AccessRights | ForEach-Object { [string]$_ }) -notcontains 'FullAccess') { continue }
+        if (Get-RequiredBoolean $row 'IsInherited') { continue }
+        $denied = Get-RequiredBoolean $row 'Deny'
+        $trustee = [string]$row.User
+        if ([string]::IsNullOrWhiteSpace($trustee)) { Stop-Bridge 'invalid_snapshot' }
+        $entries.Add(@{ trustee = $trustee; permission = 'FullAccess'; access_type = $(if ($denied) { 'Deny' } else { 'Allow' }) })
+    }
+    foreach ($row in @(Get-EXORecipientPermission -ExternalDirectoryObjectId $id -AccessRights SendAs -ResultSize Unlimited -ErrorAction Stop)) {
+        if (@($row.AccessRights | ForEach-Object { [string]$_ }) -notcontains 'SendAs') { continue }
+        if (Get-RequiredBoolean $row 'IsInherited') { continue }
+        $trustee = [string]$row.Trustee
+        $accessType = [string]$row.AccessControlType
+        if ([string]::IsNullOrWhiteSpace($trustee) -or $accessType -cnotin @('Allow', 'Deny')) { Stop-Bridge 'invalid_snapshot' }
+        $entries.Add(@{ trustee = $trustee; permission = 'SendAs'; access_type = $accessType })
+    }
+    if ($entries.Count -gt 10000) { Stop-Bridge 'invalid_snapshot' }
+    return @{ mailbox = $Mailbox; mailbox_id = $id; source = 'exchange'; entries = @($entries.ToArray()) }
+}
+
+function Invoke-BridgeRequest([string]$Raw) {
+$script:FailureCode = 'bridge_failed'
+$connected = $false
+$certificate = $null
+$response = $null
 try {
-    $raw = [Console]::In.ReadToEnd()
+
     if ($raw.Length -eq 0 -or $raw.Length -gt 32768) { Stop-Bridge 'invalid_request' }
     $script:FailureCode = 'invalid_request'
     $request = ConvertFrom-Json -InputObject $raw -AsHashtable -Depth 12 -ErrorAction Stop
     if ($request -isnot [System.Collections.IDictionary] -or
-        -not $request.Contains('operation') -or $request.operation -cnotin @('inspect', 'grant')) {
+        -not $request.Contains('operation') -or $request.operation -cnotin @('inspect', 'grant', 'remove', 'review')) {
         Stop-Bridge 'invalid_request'
     }
     $mailbox = Assert-Email $request.mailbox
-    $userAddress = Assert-Email $request.user
-    $write = $request.operation -ceq 'grant'
-    Assert-Scope $mailbox $userAddress $write
+    $write = $request.operation -cin @('grant', 'remove')
+    if ($request.operation -ceq 'review') {
+        $allowed = @(([string]$env:MAILBOX_MCP_ALLOWED_MAILBOXES).Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() })
+        if ($allowed -notcontains $mailbox) { Stop-Bridge 'scope_denied' }
+    }
+    else {
+        $userAddress = Assert-Email $request.user
+        Assert-Scope $mailbox $userAddress $write
+    }
     if ($write) {
         if (-not $request.Contains('permissions') -or $request.permissions -isnot [array] -or
             $request.permissions.Count -lt 1 -or $request.permissions.Count -gt 2 -or
@@ -181,16 +233,16 @@ try {
     $script:FailureCode = 'certificate_failed'
     # A deployment can inject the password from its secret store. It is never
     # part of the request, process arguments, returned JSON or application log.
-    $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
-        [string]$env:EXO_CERTIFICATE_PATH,
-        [string]$env:EXO_CERTIFICATE_PASSWORD,
-        [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
-    )
+    $certificate = New-BridgeCertificate
     if (-not $certificate.HasPrivateKey) { Stop-Bridge 'certificate_failed' }
     $script:FailureCode = 'connection_failed'
     Connect-ExchangeOnline -AppId $env:EXO_APP_ID -Organization $env:EXO_ORGANIZATION -Certificate $certificate -ShowBanner:$false -ErrorAction Stop | Out-Null
     $connected = $true
 
+    if ($request.operation -ceq 'review') {
+        $result = Get-MailboxReview $mailbox
+    }
+    else {
     $state = Get-ResolvedState $mailbox $userAddress
     if (-not $write) {
         $result = $state.snapshot
@@ -202,6 +254,7 @@ try {
         Assert-ExpectedSnapshot $state.snapshot $request.expected
         if (@($state.snapshot.denied_permissions).Count -gt 0) { Stop-Bridge 'denied_permission' }
         if ($state.snapshot.hidden_from_address_lists) { Stop-Bridge 'hidden_mailbox' }
+        $removing = $request.operation -ceq 'remove'
         $added = [System.Collections.Generic.List[string]]::new()
         $alreadyPresent = [System.Collections.Generic.List[string]]::new()
         $errors = @{}
@@ -209,9 +262,15 @@ try {
         foreach ($permission in $request.permissions) {
             if ($stopped) { $errors[$permission] = 'not_attempted'; continue }
             $present = if ($permission -ceq 'FullAccess') { $state.snapshot.full_access } else { $state.snapshot.send_as }
-            if ($present) { $alreadyPresent.Add($permission); continue }
+            if ($present -ne $removing) { $alreadyPresent.Add($permission); continue }
             try {
-                if ($permission -ceq 'FullAccess') {
+                if ($removing -and $permission -ceq 'FullAccess') {
+                    Remove-MailboxPermission -Identity $state.mailbox_guid -User $state.user_guid -AccessRights FullAccess -InheritanceType All -Confirm:$false -ErrorAction Stop | Out-Null
+                }
+                elseif ($removing) {
+                    Remove-RecipientPermission -Identity $state.mailbox_guid -Trustee $state.user_guid -AccessRights SendAs -Confirm:$false -ErrorAction Stop | Out-Null
+                }
+                elseif ($permission -ceq 'FullAccess') {
                     Add-MailboxPermission -Identity $state.mailbox_guid -User $state.user_guid -AccessRights FullAccess -InheritanceType All -AutoMapping $false -Confirm:$false -ErrorAction Stop | Out-Null
                 }
                 else {
@@ -229,12 +288,16 @@ try {
         $after = $null
         try { $after = (Get-ResolvedState $mailbox $userAddress).snapshot }
         catch { $errors['verification'] = 'verification_failed' }
-        $result = [ordered]@{
-            added = @($added.ToArray())
-            already_present = @($alreadyPresent.ToArray())
-            errors = $errors
-            snapshot = $after
+        $result = [ordered]@{ errors = $errors; snapshot = $after }
+        if ($removing) {
+            $result['removed'] = @($added.ToArray())
+            $result['already_absent'] = @($alreadyPresent.ToArray())
         }
+        else {
+            $result['added'] = @($added.ToArray())
+            $result['already_present'] = @($alreadyPresent.ToArray())
+        }
+    }
     }
     $response = @{ ok = $true; result = $result }
 }
@@ -250,5 +313,12 @@ finally {
     if ($null -ne $certificate) { $certificate.Dispose() }
 }
 
-[Console]::Out.WriteLine('__MAILBOX_MCP_JSON__' + ($response | ConvertTo-Json -Depth 12 -Compress))
-if (-not $response.ok) { exit 1 }
+return $response
+}
+
+if (-not $LibraryOnly) {
+    $response = Invoke-BridgeRequest ([Console]::In.ReadToEnd())
+    [Console]::Out.WriteLine('__MAILBOX_MCP_JSON__' + ($response | ConvertTo-Json -Depth 12 -Compress))
+    if (-not $response.ok) { exit 1 }
+}
+

@@ -79,7 +79,8 @@ class Store:
         with self.connection(immediate=True) as con:
             con.execute("INSERT INTO plans VALUES (?, ?, ?, ?, ?)",
                         (plan["plan_id"], context_id, plan["status"], expires_epoch, json.dumps(plan)))
-            self.event(con, "plan_created", plan["plan_id"], {"mode": plan["mode"], "to_add": plan["to_add"]})
+            self.event(con, "plan_created", plan["plan_id"], {"mode": plan["mode"], "action": plan.get("action", "grant"),
+                "permissions": plan.get("to_add", plan.get("to_remove", [])), "jira": plan.get("jira")})
 
     def load(self, plan_id: str, con: sqlite3.Connection | None = None) -> tuple[dict, str, float]:
         if con is None:
@@ -98,3 +99,4 @@ class Store:
         with self.connection() as con:
             rows = con.execute("SELECT * FROM audit ORDER BY event_id DESC LIMIT ?", (limit,)).fetchall()
             return [dict(row) | {"details": json.loads(row["details"])} for row in rows]
+

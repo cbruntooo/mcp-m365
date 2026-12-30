@@ -229,6 +229,37 @@ class ExchangeBridgeTests(unittest.TestCase):
             self.provider().inspect("finance@example.com", "jane@example.com")
         run.assert_not_called()
 
+    @patch("shared_mailbox_mcp.exchange.subprocess.run")
+    def test_removal_uses_fixed_operation_and_verifies_snapshot(self, run):
+        run.return_value = response({"removed": ["FullAccess"], "already_absent": [],
+                                    "errors": {}, "snapshot": snapshot()})
+        result = self.provider(MAILBOX_MCP_ENABLE_WRITES="true").remove(
+            "finance@example.com", "jane@example.com", ["FullAccess"], snapshot(full_access=True))
+        self.assertEqual(result["removed"], ["FullAccess"])
+        self.assertEqual(json.loads(run.call_args.kwargs["input"])["operation"], "remove")
+        self.assertFalse(run.call_args.kwargs["shell"])
+
+    @patch("shared_mailbox_mcp.exchange.subprocess.run")
+    def test_removal_default_readonly_and_unaccounted_result(self, run):
+        with self.assertRaisesRegex(ExchangeError, "disabled"):
+            self.provider().remove("finance@example.com", "jane@example.com", ["FullAccess"], snapshot(full_access=True))
+        run.assert_not_called()
+        run.return_value = response({"removed": [], "already_absent": [], "errors": {}, "snapshot": snapshot()})
+        with self.assertRaises(ExchangeError):
+            self.provider(MAILBOX_MCP_ENABLE_WRITES="true").remove(
+                "finance@example.com", "jane@example.com", ["FullAccess"], snapshot(full_access=True))
+
+    @patch("shared_mailbox_mcp.exchange.subprocess.run")
+    def test_review_checks_scope_and_passes_no_delegate(self, run):
+        provider = self.provider()
+        with self.assertRaises(ExchangeError): provider.review("payroll@example.com")
+        run.assert_not_called()
+        run.return_value = response({"mailbox": "finance@example.com", "mailbox_id": snapshot()["mailbox_id"],
+                                    "source": "exchange", "entries": []})
+        self.assertEqual(provider.review("finance@example.com")["entries"], [])
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"operation": "review", "mailbox": "finance@example.com"})
+
 
 if __name__ == "__main__":
     unittest.main()
+

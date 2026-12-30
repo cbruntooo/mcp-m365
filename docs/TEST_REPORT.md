@@ -1,58 +1,42 @@
 # Validation report
 
-Validated on 22 December 2026.
+## Access lifecycle extension - 30 December 2026
 
-## Result
+**61 Python tests and 13 PowerShell tests passed in GitHub Actions** on implementation commit `ee9e79a`. [Run evidence](https://github.com/cbruntooo/mcp-m365/actions/runs/52844850072). **61 Python tests also passed locally** using Python 3.12.16, MCP SDK 1.29.0 and Pydantic 2.13.4. The existing 37 tests were retained; new cases cover removal, reports and optional Jira publication. The real stdio protocol test now invokes the report and removal tools as well as the grant workflow.
 
-**37 automated tests passed.** The package also installed locally, built a wheel with its PowerShell bridge included, and completed its isolated command-line demonstration.
-
-Environment: Python 3.12.16, official MCP Python SDK 1.29.0, Pydantic 2.13.4, Linux. The tests use Python's standard `unittest` runner.
-
-## Checks performed
-
-| Area | Verification |
+| Area | Evidence |
 | --- | --- |
-| MCP protocol | A real client launched the server as a subprocess, initialized a session, discovered its five tools and invoked them over stdio. |
-| Full workflow | Inspected synthetic permissions, planned missing grants, rejected an unapproved apply, recorded separate local approval, applied and verified the result. |
-| Repeated requests | Existing Full Access did not request another Full Access grant. A fully satisfied request returned `no_change`. Replaying a completed plan did not call the grant operation again. |
-| Plan validity | Expired approvals, changed identities, changed permission state, different contexts and concurrent applications were handled without replaying a grant. |
-| Input and scope | Exact addresses, mailbox and domain allowlists, supported recipient types, hidden mailboxes, deny entries and permitted permission names were checked. |
-| Provider failures | Read failures remained errors; partial grants and unknown write outcomes required review. Known accepted grants were retained when post-change verification failed. |
-| Exchange bridge boundary | Mocked process tests checked fixed-script invocation, JSON stdin, write configuration, response parsing and timeout behavior. Raw subprocess output and fake secret strings were not returned to MCP clients. |
-| Packaging | Editable installation and wheel construction succeeded. The wheel contains the fixed PowerShell script. |
+| Removal | Only selected present rights are removed; unrelated rights remain. Unapproved, expired, stale and write-disabled plans cannot execute. Partial/uncertain removals require review. |
+| Reporting | Allowlisted mailbox selection, explicit empty results, wrong-identity/provider failures and CSV formula handling are tested. |
+| Jira | Issue identity and project validation, site binding, explicit comment enablement, ADF payloads, sanitised failures, redirect rejection, stored audit links and local duplicate prevention are tested with mocked HTTP. |
+| MCP protocol | A real client/server subprocess exchange discovers all seven tools and performs grant, review and removal. |
+| Demo | The synthetic lifecycle demonstration ran through grant, approval rejection, verification, reporting, removal and repeat request. Its stdout was recorded to asciinema v2 and an offline HTML player. |
+| Packaging | Wheel build succeeded and includes the PowerShell bridge. Installed-wheel CLI tests outside the checkout passed: removal plan, rejected apply, terminal approval, verified removal, private CSV output, overwrite refusal and disabled Jira. |
+| PowerShell CI | Added 13 Pester cases that execute the actual request handler with mocked Exchange commands. CI runs them in a dedicated PowerShell job and fails if tests fail or none run. The job completed with 13 passed, 0 failed, 0 skipped; see the run linked above. |
 
-## Demonstrated output
+## Limits
 
-The isolated demo began with no direct permissions for `jane@example.com` on `finance@example.com`, proposed `FullAccess` and `SendAs`, and returned:
-
-```json
-{
-  "mode": "demo",
-  "microsoft_contacted": false,
-  "unapproved_apply_blocked": true,
-  "apply_status": "applied",
-  "repeat_request_status": "no_change"
-}
-```
-
-The local approval in this demonstration was explicitly simulated. The normal MCP workflow uses a stored plan and the terminal approval command.
-
-## Validation limits
-
-- No Microsoft 365 tenant was connected, and no real permissions were changed.
-- PowerShell was not installed in the build environment. The PowerShell bridge received a separate static review against Microsoft documentation; it was not executed or parsed by a PowerShell runtime.
-- Actual certificate authentication, tenant consent, Exchange RBAC, returned live property types, propagation and Outlook behavior still require a tenant test.
-- Package installation used available local dependencies. A clean dependency resolution from the public package index was not performed here.
-- Hosted CI results are recorded separately in [GitHub Actions](https://github.com/cbruntooo/mcp-m365/actions/workflows/tests.yml). This report describes local build verification; the workflow does not run live Exchange operations.
-- The installed SDK/Pydantic combination emitted a forward-reference warning on stderr. Tests and protocol exchange completed successfully; stdout remained the MCP transport.
+- No real Microsoft 365 or Jira tenant was connected and no live permissions/comments were changed.
+- PowerShell is not installed in the local build environment; local Pester execution was unavailable. Added CI tests do not establish live certificate authentication, Exchange RBAC, module compatibility, propagation or Outlook behaviour.
+- Fresh local dependency resolution from PyPI is blocked by an environment HTTP 403. Local Python tests/builds used available installed dependencies. GitHub Actions successfully installed dependencies from the package index and passed the tests (Pydantic 2.14.4 in CI).
+- A Pydantic forward-reference warning appears on stderr during MCP initialization. Protocol tests pass; stdout remains the MCP transport.
+- Browser rendering of the offline HTML player could not be exercised locally because the browser launcher has no installed browser binary. The recording itself comes from successful real demo execution. JavaScript syntax and playback/reset/full-transcript controls passed a Node DOM-stub check; this is not a visual rendering check.
+- Local approval/audit are not an independent security boundary against another process running under the same host account.
 
 ## Re-run
 
-After installing the project dependencies:
-
 ```sh
 uv run python -m unittest discover -s tests -v
-uv run shared-mailbox-mcp demo
+uv run python scripts/portfolio_demo.py
+uv run python scripts/record_demo.py
 ```
 
-Live setup and a first read-only tenant check are described in `CONNECT_EXCHANGE.md`.
+PowerShell 7 with Pester 5.7.1:
+
+```powershell
+Import-Module Pester -RequiredVersion 5.7.1
+$result = Invoke-Pester -Path tests/powershell -PassThru -Output Detailed
+if ($result.Result -ne 'Passed' -or $result.TotalCount -lt 1) { throw 'Tests failed or did not run.' }
+```
+
+Before live use, perform a read-only tenant check, then an explicitly approved test-mailbox grant/removal and post-change inspection. Configure Jira separately, validate an issue link and explicitly publish one verified test outcome. See [Exchange setup](CONNECT_EXCHANGE.md), [Jira setup](JIRA.md) and [GitHub Actions](https://github.com/cbruntooo/mcp-m365/actions/workflows/tests.yml).

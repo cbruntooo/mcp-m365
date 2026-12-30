@@ -61,3 +61,32 @@ class DemoProvider:
                  int(current.send_as or "SendAs" in added)))
             return {"added": added, "already_present": already, "errors": {},
                     "snapshot": self._inspect(con, mailbox, user)}
+
+
+    def remove(self, mailbox: str, user: str, permissions: list[str], expected: dict) -> dict:
+        permissions = requested_permissions(permissions)
+        with self.store.connection(immediate=True) as con:
+            current = Snapshot.parse(self._inspect(con, mailbox, user))
+            if current != Snapshot.parse(expected):
+                raise MailboxError("State changed before removal; prepare a fresh plan.")
+            removed = [p for p in permissions if current.has(p)]
+            con.execute("UPDATE demo_permissions SET full_access=?, send_as=? WHERE mailbox=? AND user=?",
+                        (int(current.full_access and "FullAccess" not in removed),
+                         int(current.send_as and "SendAs" not in removed), mailbox, user))
+            return {"removed": removed, "already_absent": [p for p in permissions if p not in removed],
+                    "errors": {}, "snapshot": self._inspect(con, mailbox, user)}
+
+    def review(self, mailbox: str) -> dict:
+        with self.store.connection() as con:
+            target = con.execute("SELECT * FROM demo_mailboxes WHERE address=?", (mailbox,)).fetchone()
+            if target is None or target["kind"] != "SharedMailbox":
+                raise MailboxError("Review target must be a shared mailbox.")
+            rows = con.execute("SELECT * FROM demo_permissions WHERE mailbox=?", (mailbox,)).fetchall()
+            entries = []
+            for row in rows:
+                for permission, column in (("FullAccess", "full_access"), ("SendAs", "send_as")):
+                    if row[column]:
+                        entries.append({"trustee": row["user"], "permission": permission, "access_type": "Allow"})
+                for permission in json.loads(row["denied"]):
+                    entries.append({"trustee": row["user"], "permission": permission, "access_type": "Deny"})
+            return {"mailbox": mailbox, "mailbox_id": target["object_id"], "source": "demo", "entries": entries}
